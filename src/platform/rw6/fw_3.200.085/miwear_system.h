@@ -312,4 +312,18 @@ typedef int      (*fw_rename_t)(const char *oldpath, const char *newpath);
 #define fw_remove  ((fw_remove_t)(0x0C4EDCACu | 1u))
 #define fw_rename  ((fw_rename_t)(0x0C8AD320u | 1u))
 
+/* ---- Verified Non-Blocking Audio Player & Haptics (from settings/metronome @ 0x2C866364..0x2C866554) ---- */
+typedef void (*fw_audio_cb_t)(void *event);
+typedef void (*fw_audio_start_t)(const char *path, const char *tag, fw_audio_cb_t cb);
+typedef void (*fw_audio_restart_t)(uint32_t handle, const char *path);
+typedef void (*fw_audio_stop_t)(uint32_t handle);
+typedef void (*fw_audio_close_t)(uint32_t handle);
+typedef void (*fw_vib_play_t)(uint8_t effect_id);
+
+#define fw_audio_start   ((fw_audio_start_t)(0x2C8664ECu | 1u))
+#define fw_audio_restart ((fw_audio_restart_t)(0x2C866484u | 1u))
+#define fw_audio_stop    ((fw_audio_stop_t)(0x2C8663A8u | 1u))
+#define fw_audio_close   ((fw_audio_close_t)(0x2C866364u | 1u))
+#define fw_vib_play      ((fw_vib_play_t)(0x2C84407Cu | 1u))
+
 #endif /* RW6_FW_3_200_085_MIWEAR_SYSTEM_H */
