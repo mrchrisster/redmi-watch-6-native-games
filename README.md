@@ -72,7 +72,7 @@ Some Xiaomi watches (such as **Redmi Watch 3**, `lchz.watch.m65sa`) use **Blueto
 1. Keep the watch paired in **Android Bluetooth Settings** (do **not** forget/unpair it), and uninstall/force-stop **Mi Fitness**.
 2. In **Gadgetbridge**, open the left sidebar → **Debug** → **Add test device manually**.
 3. Select **Redmi Watch 3**, enter the watch's **MAC address** from `token_extractor.exe`, and tap **Add**.
-4. Tap the **gear icon** on the new watch card:
+4. Tap the **three dots (`⋮`)** on the new watch card → **Device Specific Settings**:
    - **Authentication** → paste the 32-character hex **`TOKEN`**.
    - **Connection** → force Connection type to **Bluetooth Classic**.
 5. Toggle phone **Bluetooth OFF → ON**, then tap **Connect** on the watch card. *(See also [Gadgetbridge Xiaomi Protobuf docs](https://gadgetbridge.org/basics/topics/xiaomi-protobuf/#multiple-connection-types).)*
