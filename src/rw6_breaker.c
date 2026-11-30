@@ -15,7 +15,7 @@
 #include <stdint.h>
 #include "platform/rw6/fw_3.200.085/miwear_system.h"
 #ifdef RW6_HOTLOAD_MODULE
-#include "native/rw6_hotload.h"
+#include "rw6_hotload.h"
 #endif
 
 #define SCREEN_W        432
@@ -206,6 +206,7 @@ static char *fmt_i(char *p, char *end, int32_t v) {
 static int16_t  g_wav_pcm[WAV_MAX_SMP];
 static volatile uint32_t g_snd_handle = 0u;
 static volatile uint8_t  g_snd_opening = 0u;
+static volatile uint8_t  g_page_alive = 0u;
 static uint8_t  g_wavs_ready = 0u;
 static uint32_t g_last_sfx_frame = 0u;
 
@@ -321,14 +322,25 @@ static void on_snd_ev(void *ev) {
     const uint8_t *b = (const uint8_t *)ev;
     uint8_t cmd = b[8];
     if ((cmd & 0xFDu) == 49u) {
-        g_snd_handle = *(const uint32_t *)(b + 4);
+        uint32_t h = *(const uint32_t *)(b + 4);
         g_snd_opening = 0u;
+        if (!g_page_alive) {
+            if (h != 0u) {
+                fw_audio_stop(h);
+                fw_audio_close(h);
+            }
+            g_snd_handle = 0u;
+            return;
+        }
+        g_snd_handle = h;
     } else if (cmd == 56u) {
+        g_snd_handle = 0u;
         g_snd_opening = 0u;
     }
 }
 
 static void audio_shutdown(void) {
+    g_page_alive = 0u;
     if (g_snd_handle != 0u) {
         fw_audio_stop(g_snd_handle);
         fw_audio_close(g_snd_handle);
@@ -484,7 +496,8 @@ static char hud_fx_buf[24];
 static char ov_stats_buf[72];
 
 static void play_sfx(const char *wav_path, uint8_t force) {
-    if (!G.sfx_on || !g_wavs_ready) return;
+    if (!G.sfx_on || !g_page_alive) return;
+    if (!g_wavs_ready) init_arcade_wavs();
     if (!force && (G.frame - g_last_sfx_frame) < 4u) return;
     g_last_sfx_frame = G.frame;
     if (g_snd_handle != 0u) {
@@ -1677,9 +1690,9 @@ static lv_obj_t *make_rect(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, in
 
 static int page_on_create(void *page, lv_obj_t *root, void *data) {
     (void)page; (void)data;
-    syslog(LOG_WARN, "[rw6_breaker] v4 page_on_create\n");
+    syslog(LOG_WARN, "[rw6_breaker] v5 page_on_create\n");
 
-    init_arcade_wavs();
+    g_page_alive = 1u;
     load_cfg();
 
     G.phase = PHASE_TITLE;
@@ -1959,7 +1972,7 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
 
 static int page_on_destroy(void *page, lv_obj_t *root, void *data) {
     (void)page; (void)root; (void)data;
-    syslog(LOG_WARN, "[rw6_breaker] v4 page_on_destroy\n");
+    syslog(LOG_WARN, "[rw6_breaker] v5 page_on_destroy\n");
     if (g_frame_timer) { lv_timer_delete(g_frame_timer); g_frame_timer = NULL; }
     if (g_crown_sub)   { msg_unsubscribe(g_crown_sub);   g_crown_sub = NULL; }
     audio_shutdown();
@@ -1992,19 +2005,19 @@ static int page_on_signal(void *page, lv_obj_t *root, void *data) {
 
 static rw6_app_hooks_t *g_bound_hooks = NULL;
 
-__attribute__((constructor, used))
+__attribute__((constructor, used, section(".text")))
 int module_initialize(void) {
     (void)g_app_tag; (void)g_app_icon; (void)g_page_name;
     (void)app_get_name; (void)g_boot_timer;
     load_cfg();
     g_bound_hooks = rw6_read_hooks_ptr("/tmp/cb_hooks.ptr");
     if (g_bound_hooks) {
-        g_bound_hooks->version    = 4u;
+        g_bound_hooks->version    = 5u;
         g_bound_hooks->on_create  = page_on_create;
         g_bound_hooks->on_destroy = page_on_destroy;
         g_bound_hooks->on_signal  = page_on_signal;
-        g_diag_stage = 0x44440004u;
-        syslog(LOG_WARN, "[cb_game] bound v4 to hooks=%p\n", (void *)g_bound_hooks);
+        g_diag_stage = 0x44440005u;
+        syslog(LOG_WARN, "[cb_game] bound v5 to hooks=%p\n", (void *)g_bound_hooks);
     } else {
         g_diag_stage = 0xEEEEEEEEu;
         syslog(LOG_WARN, "[cb_game] hooks ptr missing!\n");
@@ -2012,7 +2025,7 @@ int module_initialize(void) {
     return 0;
 }
 
-__attribute__((destructor, used))
+__attribute__((destructor, used, section(".text")))
 void module_uninitialize(void) {
     audio_shutdown();
     save_cfg();
@@ -2021,7 +2034,7 @@ void module_uninitialize(void) {
         g_bound_hooks->on_destroy = NULL;
         g_bound_hooks->on_signal  = NULL;
     }
-    syslog(LOG_WARN, "[cb_game] v4 unbound & unloaded\n");
+    syslog(LOG_WARN, "[cb_game] v5 unbound & unloaded\n");
 }
 
 #else
@@ -2071,15 +2084,15 @@ static void on_boot_timer(lv_timer_t *t) {
     register_app();
 }
 
-__attribute__((constructor, used))
+__attribute__((constructor, used, section(".text")))
 int module_initialize(void) {
     load_cfg();
-    g_diag_stage = 0x11110004u;
+    g_diag_stage = 0x11110005u;
     g_boot_timer = lv_timer_create(on_boot_timer, 400u, NULL);
     return 0;
 }
 
-__attribute__((destructor, used))
+__attribute__((destructor, used, section(".text")))
 void module_uninitialize(void) {
     audio_shutdown();
     save_cfg();
