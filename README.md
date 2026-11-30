@@ -62,9 +62,8 @@ Press ENTER to finish
 ### 3. Pair the Watch in Gadgetbridge
 1. **Force-stop, disable, or uninstall Mi Fitness** on your phone so it doesn't hold onto the watch's Bluetooth connection *(remember: do not unpair the watch inside Mi Fitness first)*.
 2. Open **Gadgetbridge** (use [gadgetbridge-redmi-watch-6](https://github.com/mrchrisster/gadgetbridge-redmi-watch-6) if you want Net Proxy support for on-watch GitHub updates).
-3. Tap **`+`** to discover devices. When **REDMI Watch 6** appears, **long-press** it to open its pre-pairing settings.
-4. Paste your 32-character hex **`TOKEN`** into the **Auth key** field, go back, and complete pairing.
-5. *(For on-watch OTA updates via **Native Apps**)* Open the watch's Gadgetbridge settings → **Internet access** → enable it, reconnect the watch, and allow `raw.githubusercontent.com` in the Net Proxy firewall.
+3. Tap **`+`** to discover devices and select **REDMI Watch 6**. Gadgetbridge will tell you the watch is **already bound** — click **OK**, then paste your 32-character hex **`TOKEN`** into the **Auth key** field to finish pairing.
+4. *(For on-watch OTA updates via **Native Apps**)* Open the watch's Gadgetbridge settings → **Internet access** → enable it, reconnect the watch, and allow `raw.githubusercontent.com` in the Net Proxy firewall.
 
 ---
 
