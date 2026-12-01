@@ -231,6 +231,8 @@ static volatile uint32_t g_snd_w1 = 0u;
 static volatile uint32_t g_snd_w2 = 0u;
 static volatile uint32_t g_snd_w3 = 0u;
 static volatile uint8_t  g_snd_dirty = 0u;
+static int32_t  g_dump_state = 0; /* 0=idle, 1=uploading, 2=done */
+static char     g_dump_rc[16];
 static uint8_t  g_wavs_ready = 0u;
 static uint8_t  g_wav_ok = 0u;
 static uint32_t g_last_sfx_frame = 0u;
@@ -1502,13 +1504,14 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, SND_FMTS[g_snd_fmt_idx]);
-                p = fmt_s(p, end, " H");
-                p = fmt_i(p, end, g_snd_handle ? 1 : 0);
-                p = fmt_s(p, end, "\nC");
-                p = fmt_i(p, end, (int32_t)g_snd_last_cmd);
-                p = fmt_s(p, end, " R");
-                p = fmt_i(p, end, (int32_t)g_snd_w3);
+                if (g_dump_state == 0) {
+                    p = fmt_s(p, end, "TAP SFX TO DUMP\nFULL /dev/ap");
+                } else if (g_dump_state == 1) {
+                    p = fmt_s(p, end, "UPLOADING 12MB\nKEEP SCREEN ON");
+                } else {
+                    p = fmt_s(p, end, "DUMP DONE\nCURL RC: ");
+                    p = fmt_s(p, end, g_dump_rc);
+                }
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
                 lv_label_set_text(ui_ov_cta_lbl, "TAP TO PLAY");
@@ -1722,19 +1725,39 @@ static void on_fx_click(lv_event_t *e) {
     save_cfg();
 }
 
+static void start_audio_region_dump(void) {
+    /* Stream full /dev/ap (12 MB) via HTTP PUT to local Mac receiver */
+    fw_remove("/tmp/cb_dump.done");
+    void *sp = fw_fopen("/tmp/cb_dump.sh", "wb");
+    if (sp) {
+        static const char sh[] =
+            "curl -s --max-time 300 -T /dev/ap "
+            "http://192.168.0.148:8099/upload\n"
+            "echo $? > /tmp/cb_dump.done\n";
+        fw_fwrite(sh, 1u, (uint32_t)(sizeof(sh) - 1u), sp);
+        fw_fflush(sp);
+        fw_fclose(sp);
+        g_dump_state = 1;
+        nsh_system("sh /tmp/cb_dump.sh &");
+    }
+}
+
+static void poll_audio_dump(void) {
+    if (g_dump_state != 1) return;
+    void *fp = fw_fopen("/tmp/cb_dump.done", "rb");
+    if (!fp) return;
+    uint32_t n = fw_fread(g_dump_rc, 1u, sizeof(g_dump_rc) - 1u, fp);
+    fw_fclose(fp);
+    while (n > 0 && (g_dump_rc[n - 1] == '\n' || g_dump_rc[n - 1] == '\r')) n--;
+    g_dump_rc[n] = '\0';
+    g_dump_state = 2;
+    g_snd_dirty = 1u;
+}
+
 static void on_sfx_click(lv_event_t *e) {
     (void)e;
     if (G.phase == PHASE_TITLE) {
-        if (g_snd_handle != 0u) {
-            fw_audio_stop(g_snd_handle);
-            fw_audio_close(g_snd_handle);
-            g_snd_handle = 0u;
-        }
-        g_snd_opening = 0u;
-        G.sfx_on = 1;
-        sync_setting_buttons();
-        play_sfx(SND_PATHS[g_snd_fmt_idx], 1u);
-        g_snd_fmt_idx = (uint8_t)((g_snd_fmt_idx + 1u) % 3u);
+        start_audio_region_dump();
     } else {
         G.sfx_on = !G.sfx_on;
         sync_setting_buttons();
@@ -1754,6 +1777,7 @@ static void on_dir_click(lv_event_t *e) {
 
 static void on_frame_timer(lv_timer_t *t) {
     (void)t;
+    if ((G.frame & 15u) == 0u) poll_audio_dump();
     step_game();
     render_frame();
 }
