@@ -232,6 +232,7 @@ static volatile uint32_t g_snd_w2 = 0u;
 static volatile uint32_t g_snd_w3 = 0u;
 static volatile uint8_t  g_snd_dirty = 0u;
 static int32_t  g_dump_state = 0; /* 0=idle, 1=uploading, 2=done */
+static int32_t  g_dump_chunk = 0;
 static char     g_dump_rc[16];
 static uint8_t  g_wavs_ready = 0u;
 static uint8_t  g_wav_ok = 0u;
@@ -1509,10 +1510,10 @@ static void update_hud_and_overlay(void) {
                     p = fmt_s(p, end, "\n");
                     p = fmt_s(p, end, (const char *)0x3C26AB0Cu);
                 } else if (g_dump_state == 1) {
-                    p = fmt_s(p, end, "DUMPING /dev/ap\n");
+                    p = fmt_s(p, end, "DUMPING FW\nCHUNK ");
                     p = fmt_s(p, end, g_dump_rc);
                 } else {
-                    p = fmt_s(p, end, "AP DUMP DONE!\n24/24 SENT");
+                    p = fmt_s(p, end, "FW DUMP DONE!\n4/4 SENT");
                 }
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
@@ -1727,61 +1728,82 @@ static void on_fx_click(lv_event_t *e) {
     save_cfg();
 }
 
-static void start_ap_chunk_dump(void) {
+static void launch_dump_chunk(int idx) {
+    static const uint32_t CHUNK_ADDR[4] = {
+        0x3C000000u, /* 0: PSRAM .text/.rodata/.data (3.75 MB) */
+        0x2C0C0000u, /* 1: XIP Flash part 1 (3.50 MB) */
+        0x2C440000u, /* 2: XIP Flash part 2 (3.50 MB) */
+        0x2C7C0000u  /* 3: XIP Flash part 3 (3.13 MB -> 0x2CAE1000) */
+    };
+    static const uint32_t CHUNK_SIZE[4] = {
+        0x003C0A80u,
+        0x00380000u,
+        0x00380000u,
+        0x00321000u
+    };
+    if (idx < 0 || idx >= 4) return;
+    g_dump_chunk = idx;
+    g_dump_rc[0] = (char)('1' + idx);
+    g_dump_rc[1] = '/';
+    g_dump_rc[2] = '4';
+    g_dump_rc[3] = '\0';
+
+    const uint8_t *src = (const uint8_t *)(uintptr_t)CHUNK_ADDR[idx];
+    uint32_t sz = CHUNK_SIZE[idx];
+    void *fp = fw_fopen("/tmp/fw_c.bin", "wb");
+    if (!fp) {
+        g_dump_state = 2;
+        g_dump_rc[0] = 'E'; g_dump_rc[1] = '\0';
+        g_snd_dirty = 1u;
+        return;
+    }
+    /* Write in 64 KB blocks */
+    uint32_t off = 0u;
+    while (off < sz) {
+        uint32_t n = sz - off;
+        if (n > 65536u) n = 65536u;
+        fw_fwrite(src + off, 1u, n, fp);
+        off += n;
+    }
+    fw_fflush(fp);
+    fw_fclose(fp);
+
     fw_remove("/tmp/cb_dump.done");
-    fw_remove("/tmp/cb_dump.prog");
     void *sp = fw_fopen("/tmp/cb_dump.sh", "wb");
-    if (!sp) return;
-    char line[160];
-    for (int i = 0; i < 24; i++) {
-        char *p = line, *end = line + sizeof(line) - 1;
-        p = fmt_s(p, end, "dd if=/dev/ap of=/tmp/ap_c.bin bs=65536 count=8 skip=");
-        p = fmt_i(p, end, i * 8);
-        p = fmt_s(p, end, "\ncurl -s --connect-timeout 10 --max-time 60 -T /tmp/ap_c.bin http://192.168.0.148:8099/part/");
-        p = fmt_i(p, end, i);
-        p = fmt_s(p, end, "\necho ");
-        p = fmt_i(p, end, i + 1);
-        p = fmt_s(p, end, "/24 > /tmp/cb_dump.prog\n");
+    if (sp) {
+        char cmd[160];
+        char *p = cmd, *end = cmd + sizeof(cmd) - 1;
+        p = fmt_s(p, end, "curl -s --connect-timeout 10 --max-time 240 -T /tmp/fw_c.bin http://192.168.0.148:8099/chunk/");
+        p = fmt_i(p, end, idx);
+        p = fmt_s(p, end, "\nrm /tmp/fw_c.bin\necho $? > /tmp/cb_dump.done\n");
         *p = '\0';
-        fw_fwrite(line, 1u, (uint32_t)(p - line), sp);
+        fw_fwrite(cmd, 1u, (uint32_t)(p - cmd), sp);
+        fw_fflush(sp);
+        fw_fclose(sp);
+        g_dump_state = 1;
+        g_snd_dirty = 1u;
+        nsh_system("sh /tmp/cb_dump.sh &");
     }
-    {
-        static const char tail[] = "rm /tmp/ap_c.bin\necho 0 > /tmp/cb_dump.done\n";
-        fw_fwrite(tail, 1u, (uint32_t)(sizeof(tail) - 1u), sp);
-    }
-    fw_fflush(sp);
-    fw_fclose(sp);
-    g_dump_rc[0] = '0'; g_dump_rc[1] = '/'; g_dump_rc[2] = '2'; g_dump_rc[3] = '4'; g_dump_rc[4] = '\0';
-    g_dump_state = 1;
-    nsh_system("sh /tmp/cb_dump.sh &");
 }
 
 static void poll_audio_dump(void) {
     if (g_dump_state != 1) return;
-    void *pf = fw_fopen("/tmp/cb_dump.prog", "rb");
-    if (pf) {
-        char tmp[16];
-        uint32_t pn = fw_fread(tmp, 1u, sizeof(tmp) - 1u, pf);
-        fw_fclose(pf);
-        while (pn > 0 && (tmp[pn - 1] == '\n' || tmp[pn - 1] == '\r')) pn--;
-        tmp[pn] = '\0';
-        int diff = 0;
-        for (uint32_t k = 0; k <= pn; k++) {
-            if (g_dump_rc[k] != tmp[k]) { diff = 1; g_dump_rc[k] = tmp[k]; }
-        }
-        if (diff) g_snd_dirty = 1u;
-    }
     void *fp = fw_fopen("/tmp/cb_dump.done", "rb");
     if (!fp) return;
     fw_fclose(fp);
-    g_dump_state = 2;
-    g_snd_dirty = 1u;
+    fw_remove("/tmp/cb_dump.done");
+    if (g_dump_chunk + 1 < 4) {
+        launch_dump_chunk(g_dump_chunk + 1);
+    } else {
+        g_dump_state = 2;
+        g_snd_dirty = 1u;
+    }
 }
 
 static void on_sfx_click(lv_event_t *e) {
     (void)e;
     if (G.phase == PHASE_TITLE) {
-        if (g_dump_state != 1) start_ap_chunk_dump();
+        if (g_dump_state != 1) launch_dump_chunk(0);
     } else {
         G.sfx_on = !G.sfx_on;
         sync_setting_buttons();
