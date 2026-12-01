@@ -207,7 +207,11 @@ static int16_t  g_wav_pcm[WAV_MAX_SMP];
 static volatile uint32_t g_snd_handle = 0u;
 static volatile uint8_t  g_snd_opening = 0u;
 static volatile uint8_t  g_page_alive = 0u;
+static volatile uint32_t g_snd_ev_cnt = 0u;
+static volatile uint32_t g_snd_last_cmd = 0u;
+static volatile uint8_t  g_snd_dirty = 0u;
 static uint8_t  g_wavs_ready = 0u;
+static uint8_t  g_wav_ok = 0u;
 static uint32_t g_last_sfx_frame = 0u;
 
 static void write_wav_header(uint8_t *hdr, uint32_t num_samples) {
@@ -238,10 +242,11 @@ static void save_wav(const char *path, uint32_t nsmp) {
     if (!fp) return;
     uint8_t hdr[44];
     write_wav_header(hdr, nsmp);
-    fw_fwrite(hdr, 1u, 44u, fp);
-    fw_fwrite(g_wav_pcm, 2u, nsmp, fp);
+    uint32_t w1 = fw_fwrite(hdr, 1u, 44u, fp);
+    uint32_t w2 = fw_fwrite(g_wav_pcm, 2u, nsmp, fp);
     fw_fflush(fp);
     fw_fclose(fp);
+    if (w1 == 44u && w2 == nsmp) g_wav_ok = 1u;
 }
 
 /* Tone sweep: f0 -> f1 with fast attack + exponential decay */
@@ -321,6 +326,9 @@ static void on_snd_ev(void *ev) {
     if (!ev) return;
     const uint8_t *b = (const uint8_t *)ev;
     uint8_t cmd = b[8];
+    g_snd_ev_cnt++;
+    g_snd_last_cmd = (uint32_t)cmd;
+    g_snd_dirty = 1u;
     if ((cmd & 0xFDu) == 49u) {
         uint32_t h = *(const uint32_t *)(b + 4);
         g_snd_opening = 0u;
@@ -335,6 +343,8 @@ static void on_snd_ev(void *ev) {
         g_snd_handle = h;
     } else if (cmd == 56u) {
         g_snd_handle = 0u;
+        g_snd_opening = 0u;
+    } else {
         g_snd_opening = 0u;
     }
 }
@@ -504,7 +514,7 @@ static void play_sfx(const char *wav_path, uint8_t force) {
         fw_audio_restart(g_snd_handle, wav_path);
     } else if (!g_snd_opening) {
         g_snd_opening = 1u;
-        fw_audio_start(wav_path, "Breaker", on_snd_ev);
+        fw_audio_start(wav_path, "Music", on_snd_ev);
     }
 }
 
@@ -1419,6 +1429,11 @@ static void update_hud_and_overlay(void) {
         else    lv_obj_add_flag(ui_btn_pause, LV_OBJ_FLAG_HIDDEN);
     }
 
+    if (g_snd_dirty) {
+        g_snd_dirty = 0u;
+        G.ov_dirty = 1u;
+    }
+
     if (ui_overlay && G.ov_dirty) {
         G.ov_dirty = 0;
         int show_ov = (G.phase == PHASE_TITLE || G.phase == PHASE_CLEAR ||
@@ -1433,7 +1448,15 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, "60 FPS ARCADE\nBEST  ");
+                p = fmt_s(p, end, "W");
+                p = fmt_i(p, end, (int32_t)g_wav_ok);
+                p = fmt_s(p, end, " E");
+                p = fmt_i(p, end, (int32_t)g_snd_ev_cnt);
+                p = fmt_s(p, end, " C");
+                p = fmt_i(p, end, (int32_t)g_snd_last_cmd);
+                p = fmt_s(p, end, " H");
+                p = fmt_i(p, end, g_snd_handle ? 1 : 0);
+                p = fmt_s(p, end, "\nBEST  ");
                 p = fmt_i(p, end, G.best);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
@@ -1654,6 +1677,8 @@ static void on_sfx_click(lv_event_t *e) {
     sync_setting_buttons();
     save_cfg();
     if (G.sfx_on) play_sfx("/tmp/cb_pad.wav", 1u);
+    G.ov_dirty = 1;
+    update_hud_and_overlay();
 }
 
 static void on_dir_click(lv_event_t *e) {
