@@ -1513,7 +1513,7 @@ static void update_hud_and_overlay(void) {
                     p = fmt_s(p, end, "DUMPING FW\nCHUNK ");
                     p = fmt_s(p, end, g_dump_rc);
                 } else {
-                    p = fmt_s(p, end, "FW DUMP DONE!\n4/4 SENT");
+                    p = fmt_s(p, end, "FW DUMP DONE!\n29/29 SENT");
                 }
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
@@ -1729,27 +1729,29 @@ static void on_fx_click(lv_event_t *e) {
 }
 
 static void launch_dump_chunk(int idx) {
-    static const uint32_t CHUNK_ADDR[4] = {
-        0x3C000000u, /* 0: PSRAM .text/.rodata/.data (3.75 MB) */
-        0x2C0C0000u, /* 1: XIP Flash part 1 (3.50 MB) */
-        0x2C440000u, /* 2: XIP Flash part 2 (3.50 MB) */
-        0x2C7C0000u  /* 3: XIP Flash part 3 (3.13 MB -> 0x2CAE1000) */
-    };
-    static const uint32_t CHUNK_SIZE[4] = {
-        0x003C0A80u,
-        0x00380000u,
-        0x00380000u,
-        0x00321000u
-    };
-    if (idx < 0 || idx >= 4) return;
+    /* 0..7 = PSRAM 0x3C000000..0x3C3C0A80; 8..28 = XIP 0x2C0C0000..0x2CAE0FE8 */
+    if (idx < 0 || idx >= 29) return;
+    uint32_t addr, sz;
+    if (idx < 8) {
+        uint32_t off = (uint32_t)idx * 524288u;
+        addr = 0x3C000000u + off;
+        sz = 0x003C0A80u - off;
+        if (sz > 524288u) sz = 524288u;
+    } else {
+        uint32_t off = (uint32_t)(idx - 8) * 524288u;
+        addr = 0x2C0C0000u + off;
+        sz = 0x00A20FE8u - off;
+        if (sz > 524288u) sz = 524288u;
+    }
     g_dump_chunk = idx;
-    g_dump_rc[0] = (char)('1' + idx);
-    g_dump_rc[1] = '/';
-    g_dump_rc[2] = '4';
-    g_dump_rc[3] = '\0';
+    {
+        char *p = g_dump_rc, *end = g_dump_rc + sizeof(g_dump_rc) - 1;
+        p = fmt_i(p, end, idx + 1);
+        p = fmt_s(p, end, "/29");
+        *p = '\0';
+    }
 
-    const uint8_t *src = (const uint8_t *)(uintptr_t)CHUNK_ADDR[idx];
-    uint32_t sz = CHUNK_SIZE[idx];
+    const uint8_t *src = (const uint8_t *)(uintptr_t)addr;
     void *fp = fw_fopen("/tmp/fw_c.bin", "wb");
     if (!fp) {
         g_dump_state = 2;
@@ -1757,7 +1759,6 @@ static void launch_dump_chunk(int idx) {
         g_snd_dirty = 1u;
         return;
     }
-    /* Write in 64 KB blocks */
     uint32_t off = 0u;
     while (off < sz) {
         uint32_t n = sz - off;
@@ -1773,7 +1774,7 @@ static void launch_dump_chunk(int idx) {
     if (sp) {
         char cmd[160];
         char *p = cmd, *end = cmd + sizeof(cmd) - 1;
-        p = fmt_s(p, end, "curl -s --connect-timeout 10 --max-time 240 -T /tmp/fw_c.bin http://192.168.0.148:8099/chunk/");
+        p = fmt_s(p, end, "curl -s --connect-timeout 10 --max-time 90 -T /tmp/fw_c.bin http://192.168.0.148:8099/chunk/");
         p = fmt_i(p, end, idx);
         p = fmt_s(p, end, "\nrm /tmp/fw_c.bin\necho $? > /tmp/cb_dump.done\n");
         *p = '\0';
@@ -1792,7 +1793,7 @@ static void poll_audio_dump(void) {
     if (!fp) return;
     fw_fclose(fp);
     fw_remove("/tmp/cb_dump.done");
-    if (g_dump_chunk + 1 < 4) {
+    if (g_dump_chunk + 1 < 29) {
         launch_dump_chunk(g_dump_chunk + 1);
     } else {
         g_dump_state = 2;
