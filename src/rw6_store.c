@@ -81,6 +81,7 @@ static char g_cmd[512];
 static char g_path[128];
 static char g_status_buf[96];
 static char g_ver_buf[MAX_APPS][40];
+static uint8_t g_cp_buf[1024];
 
 /* ---- Zero-libc string helpers ---- */
 static uint32_t s_len(const char *s) {
@@ -148,6 +149,31 @@ static int file_has_magic(const char *path, uint8_t b0, uint8_t b1, uint8_t b2, 
     uint32_t n = fw_fread(h, 1u, 4u, fp);
     fw_fclose(fp);
     return (n == 4u && h[0] == b0 && h[1] == b1 && h[2] == b2 && h[3] == b3);
+}
+
+static int copy_file(const char *src, const char *dst) {
+    void *in = fw_fopen(src, "rb");
+    if (!in) return -1;
+    void *out = fw_fopen(dst, "wb");
+    if (!out) {
+        fw_fclose(in);
+        return -1;
+    }
+    uint32_t total = 0u;
+    for (;;) {
+        uint32_t n = fw_fread(g_cp_buf, 1u, sizeof(g_cp_buf), in);
+        if (n == 0u) break;
+        if (fw_fwrite(g_cp_buf, 1u, n, out) != n) {
+            fw_fclose(in);
+            fw_fclose(out);
+            return -1;
+        }
+        total += n;
+    }
+    fw_fflush(out);
+    fw_fclose(out);
+    fw_fclose(in);
+    return total > 0u ? 0 : -1;
 }
 
 static int file_exists(const char *path) {
@@ -313,13 +339,17 @@ static void finish_install_app(store_app_t *a) {
         return;
     }
 
-    /* Move downloaded game ELF into /data/native/<game_mod>.elf */
+    /* Copy downloaded game ELF from tmpfs into /data/native/<game_mod>.elf */
     char *p = g_path, *end = g_path + sizeof(g_path) - 1;
     p = s_cat(p, end, "/data/native/");
     p = s_cat(p, end, a->game_mod);
     s_cat(p, end, ".elf");
-    fw_remove(g_path);
-    fw_rename("/tmp/rw6_dl.out", g_path);
+    if (copy_file("/tmp/rw6_dl.out", g_path) != 0 || !file_has_magic(g_path, 0x7Fu, 'E', 'L', 'F')) {
+        set_status("Copy game ELF failed", 0x00FF6B8Au);
+        S.state = ST_IDLE;
+        render_cards();
+        return;
+    }
 
     /* Check lsmod, hot-swap game module & load host if needed */
     nsh_system("lsmod > /tmp/rw6_lm.txt");
@@ -362,6 +392,11 @@ static void finish_install_app(store_app_t *a) {
     S.state = ST_IDLE;
     refresh_local_states();
     render_cards();
+
+    if (!a->game_loaded) {
+        set_status("Reload failed - reboot", 0x00FF6B8Au);
+        return;
+    }
 
     char *sp = g_status_buf, *se = g_status_buf + sizeof(g_status_buf) - 1;
     sp = s_cat(sp, se, a->name);
@@ -423,8 +458,7 @@ static void on_poll_timer(lv_timer_t *t) {
             p = s_cat(p, end, "/data/native/");
             p = s_cat(p, end, a->id);
             s_cat(p, end, "_icon.png");
-            fw_remove(g_path);
-            fw_rename("/tmp/rw6_dl.out", g_path);
+            copy_file("/tmp/rw6_dl.out", g_path);
         }
         /* Check if host ELF already exists on /data/native/ */
         char *hp = g_path, *he = g_path + sizeof(g_path) - 1;
@@ -452,8 +486,12 @@ static void on_poll_timer(lv_timer_t *t) {
         hp = s_cat(hp, he, "/data/native/");
         hp = s_cat(hp, he, a->host_mod);
         s_cat(hp, he, ".elf");
-        fw_remove(g_path);
-        fw_rename("/tmp/rw6_dl.out", g_path);
+        if (copy_file("/tmp/rw6_dl.out", g_path) != 0) {
+            S.state = ST_IDLE;
+            set_status("Copy host ELF failed", 0x00FF6B8Au);
+            render_cards();
+            return;
+        }
 
         set_status("Downloading game...", 0x00FFD54Fu);
         start_dl(a->game_url, ST_DL_GAME);
@@ -529,7 +567,7 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     lv_set_text_font(hdr, LV_FONT_MONTSERRAT_24);
     lv_set_text_color(hdr, 0x0038EEFFu);
     lv_obj_set_local_style_prop(hdr, LV_STYLE_TEXT_ALIGN, 2u, 0);
-    lv_label_set_text(hdr, "NATIVE APPS");
+    lv_label_set_text(hdr, "NATIVE APPS v2");
 
     ui_status = lv_label_create(ui_bg);
     lv_set_pos(ui_status, 24, 52);
@@ -645,7 +683,7 @@ static void on_boot_timer(lv_timer_t *t) {
     register_store();
 }
 
-__attribute__((constructor, used))
+__attribute__((constructor, used, section(".text")))
 int module_initialize(void) {
     S.state = ST_IDLE;
     S.app_cnt = 0;
@@ -653,7 +691,7 @@ int module_initialize(void) {
     return 0;
 }
 
-__attribute__((destructor, used))
+__attribute__((destructor, used, section(".text")))
 void module_uninitialize(void) {
     syslog(LOG_WARN, "[rw6_store] unloaded\n");
 }
