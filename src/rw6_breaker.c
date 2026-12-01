@@ -226,6 +226,7 @@ typedef int   (*uv_pl_close_t)(void *h, int pending, void *cb);
 #define uv_pl_close ((uv_pl_close_t)(0x2C8AD4C1u))
 
 static void *g_uv_h = NULL;
+static uint8_t g_uv_try = 0u;
 static volatile int32_t g_uv_prep_r = 99;
 static volatile int32_t g_uv_st_r   = 99;
 static volatile int32_t g_uv_ocb_r  = 99;
@@ -1495,7 +1496,9 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, "v25 O");
+                p = fmt_s(p, end, "v26 T");
+                p = fmt_i(p, end, (int32_t)g_uv_try);
+                p = fmt_s(p, end, " O");
                 p = fmt_i(p, end, g_uv_h != NULL ? 1 : 0);
                 p = fmt_s(p, end, " P");
                 p = fmt_i(p, end, g_uv_prep_r);
@@ -1724,6 +1727,7 @@ static void on_sfx_click(lv_event_t *e) {
     sync_setting_buttons();
     save_cfg();
     if (G.sfx_on) {
+        init_arcade_wavs();
         if (g_uv_h != NULL) {
             uv_pl_close(g_uv_h, 0, NULL);
             g_uv_h = NULL;
@@ -1732,11 +1736,15 @@ static void on_sfx_click(lv_event_t *e) {
         g_uv_st_r   = 99;
         g_uv_ocb_r  = 99;
         g_uv_scb_r  = 99;
+        g_uv_try++;
+        const char *url = (g_uv_try & 1u)
+            ? "/resource/misc/media/Clank.mp3"
+            : "/data/native/cb_pad.wav";
         void *loop = *(void * volatile *)0x3C4782B0u;
-        g_uv_h = uv_pl_open(loop, "Enforced", on_uv_open_cb, NULL);
+        g_uv_h = uv_pl_open(loop, "Music", on_uv_open_cb, NULL);
         if (g_uv_h != NULL) {
-            g_uv_prep_r = uv_pl_prep(g_uv_h, "/resource/misc/media/camera_click.mp3", "", NULL, NULL, NULL);
-            g_uv_st_r   = uv_pl_start(g_uv_h, "Enforced", on_uv_start_cb, NULL);
+            g_uv_prep_r = uv_pl_prep(g_uv_h, url, "", NULL, NULL, NULL);
+            g_uv_st_r   = uv_pl_start(g_uv_h, "Music", on_uv_start_cb, NULL);
         }
         g_aud_dirty = 1u;
     }
