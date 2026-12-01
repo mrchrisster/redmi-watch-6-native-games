@@ -1505,9 +1505,9 @@ static void update_hud_and_overlay(void) {
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
                 if (g_dump_state == 0) {
-                    p = fmt_s(p, end, "TAP SFX TO DUMP\nFULL /dev/ap");
+                    p = fmt_s(p, end, "TAP SFX TO DUMP\n64KB AUDIO CODE");
                 } else if (g_dump_state == 1) {
-                    p = fmt_s(p, end, "UPLOADING 12MB\nKEEP SCREEN ON");
+                    p = fmt_s(p, end, "UPLOADING 64KB\nTO 192.168.0.148");
                 } else {
                     p = fmt_s(p, end, "DUMP DONE\nCURL RC: ");
                     p = fmt_s(p, end, g_dump_rc);
@@ -1726,12 +1726,23 @@ static void on_fx_click(lv_event_t *e) {
 }
 
 static void start_audio_region_dump(void) {
-    /* Stream full /dev/ap (12 MB) via HTTP PUT to local Mac receiver */
+    /* Copy 64 KB of XIP flash (0x2C860000..0x2C870000) to regular file and upload */
+    const uint8_t *src = (const uint8_t *)0x2C860000u;
+    void *fp = fw_fopen("/tmp/aud_dump.bin", "wb");
+    if (!fp) {
+        g_dump_state = 2;
+        g_dump_rc[0] = 'F'; g_dump_rc[1] = '\0';
+        return;
+    }
+    fw_fwrite(src, 1u, 65536u, fp);
+    fw_fflush(fp);
+    fw_fclose(fp);
+
     fw_remove("/tmp/cb_dump.done");
     void *sp = fw_fopen("/tmp/cb_dump.sh", "wb");
     if (sp) {
         static const char sh[] =
-            "curl -s --max-time 300 -T /dev/ap "
+            "curl -s --connect-timeout 8 --max-time 20 -T /tmp/aud_dump.bin "
             "http://192.168.0.148:8099/upload\n"
             "echo $? > /tmp/cb_dump.done\n";
         fw_fwrite(sh, 1u, (uint32_t)(sizeof(sh) - 1u), sp);
