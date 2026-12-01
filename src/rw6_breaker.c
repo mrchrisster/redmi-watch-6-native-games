@@ -1504,14 +1504,11 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                if (g_dump_state == 0) {
-                    p = fmt_s(p, end, "TAP SFX TO DUMP\n64KB AUDIO CODE");
-                } else if (g_dump_state == 1) {
-                    p = fmt_s(p, end, "UPLOADING 64KB\nTO 192.168.0.148");
-                } else {
-                    p = fmt_s(p, end, "DUMP DONE\nCURL RC: ");
-                    p = fmt_s(p, end, g_dump_rc);
-                }
+                p = fmt_s(p, end, (const char *)0x3C26AB00u);
+                p = fmt_s(p, end, " R");
+                p = fmt_i(p, end, (int32_t)g_snd_w3);
+                p = fmt_s(p, end, "\n");
+                p = fmt_s(p, end, (const char *)0x3C26AB0Cu);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
                 lv_label_set_text(ui_ov_cta_lbl, "TAP TO PLAY");
@@ -1768,7 +1765,13 @@ static void poll_audio_dump(void) {
 static void on_sfx_click(lv_event_t *e) {
     (void)e;
     if (G.phase == PHASE_TITLE) {
-        start_audio_region_dump();
+        if (g_snd_handle != 0u) {
+            fw_audio_stop(g_snd_handle);
+            fw_audio_close(g_snd_handle);
+            g_snd_handle = 0u;
+        }
+        g_snd_opening = 1u;
+        fw_audio_start((const char *)0x3C26AB0Cu, (const char *)0x3C26AB00u, on_snd_ev);
     } else {
         G.sfx_on = !G.sfx_on;
         sync_setting_buttons();
