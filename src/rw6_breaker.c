@@ -1463,16 +1463,25 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, "v23 A");
+                uint32_t uv_lp = *(volatile uint32_t *)0x3C4782B0u;
+                int32_t used_slots = 0;
+                for (int si = 0; si < 10; si++) {
+                    if (*(volatile uint32_t *)(0x3C4782B4u + (uint32_t)si * 36u + 4u) != 0u) {
+                        used_slots++;
+                    }
+                }
+                p = fmt_s(p, end, "v24 L");
+                p = fmt_i(p, end, uv_lp != 0u ? 1 : 0);
+                p = fmt_s(p, end, " S");
+                p = fmt_i(p, end, used_slots);
+                p = fmt_s(p, end, " A");
                 p = fmt_i(p, end, (int32_t)g_aud_cnt);
-                p = fmt_s(p, end, " H");
+                p = fmt_s(p, end, "\nH");
                 p = fmt_i(p, end, g_aud_h != 0u ? 1 : 0);
                 p = fmt_s(p, end, " C");
                 p = fmt_i(p, end, g_aud_cmd);
                 p = fmt_s(p, end, " R");
                 p = fmt_i(p, end, g_aud_ret);
-                p = fmt_s(p, end, "\nBEST  ");
-                p = fmt_i(p, end, G.best);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
                 lv_label_set_text(ui_ov_cta_lbl, "TAP TO PLAY");
