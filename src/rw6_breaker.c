@@ -1504,11 +1504,16 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, (const char *)0x3C26AB00u);
-                p = fmt_s(p, end, " R");
-                p = fmt_i(p, end, (int32_t)g_snd_w3);
-                p = fmt_s(p, end, "\n");
-                p = fmt_s(p, end, (const char *)0x3C26AB0Cu);
+                if (g_dump_state == 0) {
+                    p = fmt_s(p, end, (const char *)0x3C26AB00u);
+                    p = fmt_s(p, end, "\n");
+                    p = fmt_s(p, end, (const char *)0x3C26AB0Cu);
+                } else if (g_dump_state == 1) {
+                    p = fmt_s(p, end, "DUMPING /dev/ap\n");
+                    p = fmt_s(p, end, g_dump_rc);
+                } else {
+                    p = fmt_s(p, end, "AP DUMP DONE!\n24/24 SENT");
+                }
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
                 lv_label_set_text(ui_ov_cta_lbl, "TAP TO PLAY");
@@ -1722,42 +1727,53 @@ static void on_fx_click(lv_event_t *e) {
     save_cfg();
 }
 
-static void start_audio_region_dump(void) {
-    /* Copy 64 KB of XIP flash (0x2C860000..0x2C870000) to regular file and upload */
-    const uint8_t *src = (const uint8_t *)0x2C860000u;
-    void *fp = fw_fopen("/tmp/aud_dump.bin", "wb");
-    if (!fp) {
-        g_dump_state = 2;
-        g_dump_rc[0] = 'F'; g_dump_rc[1] = '\0';
-        return;
-    }
-    fw_fwrite(src, 1u, 65536u, fp);
-    fw_fflush(fp);
-    fw_fclose(fp);
-
+static void start_ap_chunk_dump(void) {
     fw_remove("/tmp/cb_dump.done");
+    fw_remove("/tmp/cb_dump.prog");
     void *sp = fw_fopen("/tmp/cb_dump.sh", "wb");
-    if (sp) {
-        static const char sh[] =
-            "curl -s --connect-timeout 8 --max-time 20 -T /tmp/aud_dump.bin "
-            "http://192.168.0.148:8099/upload\n"
-            "echo $? > /tmp/cb_dump.done\n";
-        fw_fwrite(sh, 1u, (uint32_t)(sizeof(sh) - 1u), sp);
-        fw_fflush(sp);
-        fw_fclose(sp);
-        g_dump_state = 1;
-        nsh_system("sh /tmp/cb_dump.sh &");
+    if (!sp) return;
+    char line[160];
+    for (int i = 0; i < 24; i++) {
+        char *p = line, *end = line + sizeof(line) - 1;
+        p = fmt_s(p, end, "dd if=/dev/ap of=/tmp/ap_c.bin bs=65536 count=8 skip=");
+        p = fmt_i(p, end, i * 8);
+        p = fmt_s(p, end, "\ncurl -s --connect-timeout 10 --max-time 60 -T /tmp/ap_c.bin http://192.168.0.148:8099/part/");
+        p = fmt_i(p, end, i);
+        p = fmt_s(p, end, "\necho ");
+        p = fmt_i(p, end, i + 1);
+        p = fmt_s(p, end, "/24 > /tmp/cb_dump.prog\n");
+        *p = '\0';
+        fw_fwrite(line, 1u, (uint32_t)(p - line), sp);
     }
+    {
+        static const char tail[] = "rm /tmp/ap_c.bin\necho 0 > /tmp/cb_dump.done\n";
+        fw_fwrite(tail, 1u, (uint32_t)(sizeof(tail) - 1u), sp);
+    }
+    fw_fflush(sp);
+    fw_fclose(sp);
+    g_dump_rc[0] = '0'; g_dump_rc[1] = '/'; g_dump_rc[2] = '2'; g_dump_rc[3] = '4'; g_dump_rc[4] = '\0';
+    g_dump_state = 1;
+    nsh_system("sh /tmp/cb_dump.sh &");
 }
 
 static void poll_audio_dump(void) {
     if (g_dump_state != 1) return;
+    void *pf = fw_fopen("/tmp/cb_dump.prog", "rb");
+    if (pf) {
+        char tmp[16];
+        uint32_t pn = fw_fread(tmp, 1u, sizeof(tmp) - 1u, pf);
+        fw_fclose(pf);
+        while (pn > 0 && (tmp[pn - 1] == '\n' || tmp[pn - 1] == '\r')) pn--;
+        tmp[pn] = '\0';
+        int diff = 0;
+        for (uint32_t k = 0; k <= pn; k++) {
+            if (g_dump_rc[k] != tmp[k]) { diff = 1; g_dump_rc[k] = tmp[k]; }
+        }
+        if (diff) g_snd_dirty = 1u;
+    }
     void *fp = fw_fopen("/tmp/cb_dump.done", "rb");
     if (!fp) return;
-    uint32_t n = fw_fread(g_dump_rc, 1u, sizeof(g_dump_rc) - 1u, fp);
     fw_fclose(fp);
-    while (n > 0 && (g_dump_rc[n - 1] == '\n' || g_dump_rc[n - 1] == '\r')) n--;
-    g_dump_rc[n] = '\0';
     g_dump_state = 2;
     g_snd_dirty = 1u;
 }
@@ -1765,13 +1781,7 @@ static void poll_audio_dump(void) {
 static void on_sfx_click(lv_event_t *e) {
     (void)e;
     if (G.phase == PHASE_TITLE) {
-        if (g_snd_handle != 0u) {
-            fw_audio_stop(g_snd_handle);
-            fw_audio_close(g_snd_handle);
-            g_snd_handle = 0u;
-        }
-        g_snd_opening = 1u;
-        fw_audio_start((const char *)0x3C26AB0Cu, (const char *)0x3C26AB00u, on_snd_ev);
+        if (g_dump_state != 1) start_ap_chunk_dump();
     } else {
         G.sfx_on = !G.sfx_on;
         sync_setting_buttons();
