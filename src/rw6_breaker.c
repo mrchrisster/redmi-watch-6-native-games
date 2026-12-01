@@ -209,6 +209,11 @@ static volatile uint8_t  g_snd_opening = 0u;
 static volatile uint8_t  g_page_alive = 0u;
 static uint8_t  g_wavs_ready = 0u;
 static uint32_t g_last_sfx_frame = 0u;
+static volatile uint32_t g_aud_cnt = 0u;
+static volatile uint32_t g_aud_h   = 0u;
+static volatile int32_t  g_aud_cmd = 0;
+static volatile int32_t  g_aud_ret = 0;
+static volatile uint8_t  g_aud_dirty = 0u;
 
 static void write_wav_header(uint8_t *hdr, uint32_t num_samples) {
     uint32_t data_sz = num_samples * 2u;
@@ -333,8 +338,14 @@ static void on_snd_ev(void *ev) {
     if (!ev) return;
     const uint8_t *b = (const uint8_t *)ev;
     uint8_t cmd = b[8];
+    uint32_t h = *(const uint32_t *)(b + 4);
+    int32_t ret = *(const int32_t *)(b + 12);
+    g_aud_cnt++;
+    g_aud_h = h;
+    g_aud_cmd = (int32_t)cmd;
+    g_aud_ret = ret;
+    g_aud_dirty = 1u;
     if ((cmd & 0xFDu) == 49u) {
-        uint32_t h = *(const uint32_t *)(b + 4);
         g_snd_opening = 0u;
         if (!g_page_alive) {
             if (h != 0u) {
@@ -518,7 +529,7 @@ static void play_sfx(const char *wav_path, uint8_t force) {
         fw_audio_restart(g_snd_handle, wav_path);
     } else if (!g_snd_opening) {
         g_snd_opening = 1u;
-        fw_audio_start(wav_path, "Metronome", on_snd_ev);
+        fw_audio_start(wav_path, "Enforced", on_snd_ev);
     }
 }
 
@@ -1433,6 +1444,11 @@ static void update_hud_and_overlay(void) {
         else    lv_obj_add_flag(ui_btn_pause, LV_OBJ_FLAG_HIDDEN);
     }
 
+    if (g_aud_dirty) {
+        g_aud_dirty = 0u;
+        if (G.phase == PHASE_TITLE) G.ov_dirty = 1;
+    }
+
     if (ui_overlay && G.ov_dirty) {
         G.ov_dirty = 0;
         int show_ov = (G.phase == PHASE_TITLE || G.phase == PHASE_CLEAR ||
@@ -1447,7 +1463,15 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, "60 FPS ARCADE\nBEST  ");
+                p = fmt_s(p, end, "v23 A");
+                p = fmt_i(p, end, (int32_t)g_aud_cnt);
+                p = fmt_s(p, end, " H");
+                p = fmt_i(p, end, g_aud_h != 0u ? 1 : 0);
+                p = fmt_s(p, end, " C");
+                p = fmt_i(p, end, g_aud_cmd);
+                p = fmt_s(p, end, " R");
+                p = fmt_i(p, end, g_aud_ret);
+                p = fmt_s(p, end, "\nBEST  ");
                 p = fmt_i(p, end, G.best);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
@@ -1667,7 +1691,7 @@ static void on_sfx_click(lv_event_t *e) {
     G.sfx_on = !G.sfx_on;
     sync_setting_buttons();
     save_cfg();
-    if (G.sfx_on) play_sfx("/data/native/cb_pad.wav", 1u);
+    if (G.sfx_on) play_sfx("/resource/misc/media/camera_click.mp3", 1u);
 }
 
 static void on_dir_click(lv_event_t *e) {
