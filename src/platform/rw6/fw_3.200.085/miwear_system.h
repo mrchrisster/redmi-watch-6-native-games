@@ -99,6 +99,7 @@ typedef void (*lv_label_set_text_t)(lv_obj_t *obj, const char *text);
 typedef void (*lv_label_set_text_static_t)(lv_obj_t *obj, const char *text);
 typedef lv_timer_t *(*lv_timer_create_t)(lv_timer_cb_t cb, uint32_t period_ms, void *user_data);
 typedef void (*lv_timer_delete_t)(lv_timer_t *timer);
+typedef uint32_t (*lv_tick_get_t)(void);
 
 #define lv_obj_create               ((lv_obj_create_t)(0x00387B7Du))
 #define lv_label_create             ((lv_label_create_t)(0x0C7A75D5u))
@@ -118,6 +119,7 @@ typedef void (*lv_timer_delete_t)(lv_timer_t *timer);
 #define lv_label_set_text_static    ((lv_label_set_text_static_t)(0x0C7A848Cu | 1u))
 #define lv_timer_create             ((lv_timer_create_t)(0x0C75F228u | 1u))
 #define lv_timer_delete             ((lv_timer_delete_t)(0x0C75F2BCu | 1u))
+#define lv_tick_get                 ((lv_tick_get_t)(0x2C79E190u | 1u))
 
 /* Convenience inline helpers */
 static inline void lv_set_bg_color(lv_obj_t *o, uint32_t rgb) {

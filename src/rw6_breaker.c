@@ -318,16 +318,16 @@ static int wav_exists(const char *path) {
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    if (wav_exists("/data/native/cb_16k_v3.ok")) return;
-    /* Short, small, deep thump on tile destroy */
-    gen_sweep_wav("/data/native/cb_brk.wav", 95u, 220.0f, 95.0f, 0.0f, 0.58f);
-    /* Soft, inconspicuous two-note chime on power-up */
+    if (wav_exists("/data/native/cb_16k_v4.ok")) return;
+    /* Short, small, deep woody "tok" tuned above watch micro-speaker cutoff */
+    gen_sweep_wav("/data/native/cb_brk.wav", 115u, 460.0f, 290.0f, 620.0f, 0.85f);
+    /* Soft, inconspicuous two-note mellow chime on power-up */
     {
-        static const float pku[2] = { 330.0f, 440.0f };
-        gen_arp_wav("/data/native/cb_pku.wav", pku, 2, 55u, 0.52f);
+        static const float pku[2] = { 540.0f, 720.0f };
+        gen_arp_wav("/data/native/cb_pku.wav", pku, 2, 60u, 0.72f);
     }
     {
-        void *fp = fw_fopen("/data/native/cb_16k_v3.ok", "wb");
+        void *fp = fw_fopen("/data/native/cb_16k_v4.ok", "wb");
         if (fp) { fw_fwrite("1", 1u, 1u, fp); fw_fflush(fp); fw_fclose(fp); }
     }
 }
@@ -489,9 +489,20 @@ static lv_obj_t *ui_lbl_sfx = NULL;
 static lv_obj_t *ui_btn_dir = NULL;
 static lv_obj_t *ui_lbl_dir = NULL;
 
-static char hud_l_buf[36];
+static char hud_l_buf[48];
 static char hud_fx_buf[24];
 static char ov_stats_buf[72];
+
+/* Live 1 Hz frame-rate benchmark (zero overhead per frame) */
+static uint32_t g_bm_win_ms  = 0u;
+static uint32_t g_bm_last_ms = 0u;
+static uint32_t g_bm_frames  = 0u;
+static uint32_t g_bm_max_dt  = 0u;
+static uint32_t g_bm_max_cpu = 0u;
+static int32_t  g_bm_fps     = 0;
+static int32_t  g_bm_dt_disp = 0;
+static int32_t  g_bm_cpu_disp = 0;
+static uint8_t  g_bm_dirty   = 0u;
 
 static void play_sfx(const char *wav_path, uint8_t force) {
     if (!G.sfx_on || !g_page_alive) return;
@@ -1351,17 +1362,27 @@ static void update_vfx_ui(void) {
 }
 
 static void update_hud_and_overlay(void) {
-    /* Left HUD: ONLY re-render when level, score, or flash state actually changes! */
+    /* Left HUD: ONLY re-render when level, score, flash, or 1 Hz benchmark changes! */
     int32_t sf = G.score_flash > 0 ? 1 : 0;
-    if (ui_hud_l && (G.level != G.c_hud_lvl || G.score != G.c_hud_score || sf != G.c_hud_sflash)) {
+    if (ui_hud_l && (G.level != G.c_hud_lvl || G.score != G.c_hud_score || sf != G.c_hud_sflash || g_bm_dirty)) {
         G.c_hud_lvl = G.level;
         G.c_hud_score = G.score;
         G.c_hud_sflash = sf;
+        g_bm_dirty = 0u;
         char *p = hud_l_buf, *end = hud_l_buf + sizeof(hud_l_buf) - 1;
         p = fmt_s(p, end, "L");
         p = fmt_i(p, end, G.level + 1);
-        p = fmt_s(p, end, "  ");
+        p = fmt_s(p, end, " ");
         p = fmt_i(p, end, G.score);
+        if (g_bm_fps > 0) {
+            p = fmt_s(p, end, " ");
+            p = fmt_i(p, end, g_bm_fps);
+            p = fmt_s(p, end, "f/");
+            p = fmt_i(p, end, g_bm_dt_disp);
+            p = fmt_s(p, end, "m/");
+            p = fmt_i(p, end, g_bm_cpu_disp);
+            p = fmt_s(p, end, "c");
+        }
         *p = '\0';
         lv_label_set_text(ui_hud_l, hud_l_buf);
         lv_set_text_color(ui_hud_l, sf ? 0x00FFD54Fu : 0x00F0F8FFu);
@@ -1692,8 +1713,32 @@ static void on_dir_click(lv_event_t *e) {
 
 static void on_frame_timer(lv_timer_t *t) {
     (void)t;
+    uint32_t t0 = lv_tick_get();
+    if (g_bm_last_ms != 0u) {
+        uint32_t dt = t0 - g_bm_last_ms;
+        if (dt > g_bm_max_dt) g_bm_max_dt = dt;
+    }
+    g_bm_last_ms = t0;
+    g_bm_frames++;
+
     step_game();
     render_frame();
+
+    uint32_t cpu = lv_tick_get() - t0;
+    if (cpu > g_bm_max_cpu) g_bm_max_cpu = cpu;
+
+    if (g_bm_win_ms == 0u) {
+        g_bm_win_ms = t0;
+    } else if ((t0 - g_bm_win_ms) >= 1000u) {
+        g_bm_fps      = (int32_t)g_bm_frames;
+        g_bm_dt_disp  = (int32_t)g_bm_max_dt;
+        g_bm_cpu_disp = (int32_t)g_bm_max_cpu;
+        g_bm_frames   = 0u;
+        g_bm_max_dt   = 0u;
+        g_bm_max_cpu  = 0u;
+        g_bm_win_ms   = t0;
+        g_bm_dirty    = 1u;
+    }
 }
 
 /* ---- MiWear App / Page Lifecycle ---- */
@@ -1846,8 +1891,8 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
 
     /* ---- Top HUD ---- */
     ui_hud_l = lv_label_create(ui_bg);
-    lv_set_pos(ui_hud_l, 48, 9);
-    lv_set_text_font(ui_hud_l, LV_FONT_MONTSERRAT_24);
+    lv_set_pos(ui_hud_l, 18, 12);
+    lv_set_text_font(ui_hud_l, LV_FONT_MONTSERRAT_20);
     lv_set_text_color(ui_hud_l, 0x00F0F8FFu);
     lv_obj_clear_flag(ui_hud_l, LV_OBJ_FLAG_CLICKABLE);
 
