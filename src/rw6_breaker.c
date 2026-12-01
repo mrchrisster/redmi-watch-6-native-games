@@ -204,48 +204,24 @@ static char *fmt_i(char *p, char *end, int32_t v) {
 #define WAV_MAX_SMP 4000u   /* max 250ms @ 16kHz = 8 KB scratch buffer */
 
 static int16_t  g_wav_pcm[WAV_MAX_SMP];
-static volatile uint32_t g_snd_handle = 0u;
-static volatile uint8_t  g_snd_opening = 0u;
 static volatile uint8_t  g_page_alive = 0u;
 static uint8_t  g_wavs_ready = 0u;
 static uint32_t g_last_sfx_frame = 0u;
-static volatile uint32_t g_aud_cnt = 0u;
-static volatile uint32_t g_aud_h   = 0u;
-static volatile int32_t  g_aud_cmd = 0;
-static volatile int32_t  g_aud_ret = 0;
-static volatile uint8_t  g_aud_dirty = 0u;
+static uint32_t g_last_vib_frame = 0u;
 
 /* Direct media_uv_player_* bindings (verified from XIP veneers -> PSRAM) */
 typedef void *(*uv_pl_open_t)(void *loop, const char *stream, void (*cb)(void *, int), void *cookie);
-typedef int   (*uv_pl_listen_t)(void *h, void (*cb)(void *, int, int, const char *));
 typedef int   (*uv_pl_prep_t)(void *h, const char *url, const char *opt, void *cb, void *a4, void *cookie);
 typedef int   (*uv_pl_start_t)(void *h, const char *stream, void (*cb)(void *, int), void *cookie);
 typedef int   (*uv_pl_reset_t)(void *h, void *cb, void *cookie);
 typedef int   (*uv_pl_close_t)(void *h, int pending, void *cb);
 #define uv_pl_open   ((uv_pl_open_t)(0x1C03C1A1u))
-#define uv_pl_listen ((uv_pl_listen_t)(0x1C03C321u))
 #define uv_pl_prep   ((uv_pl_prep_t)(0x1C03C361u))
 #define uv_pl_start  ((uv_pl_start_t)(0x1C03C521u))
 #define uv_pl_reset  ((uv_pl_reset_t)(0x2C8AACB9u))
 #define uv_pl_close  ((uv_pl_close_t)(0x2C8AD4C1u))
 
 static void *g_uv_h = NULL;
-static volatile int32_t g_uv_ocb_r  = 99;
-static volatile int32_t g_uv_ev_id  = 0;
-static volatile int32_t g_uv_ev_r   = 0;
-
-static void on_uv_open_cb(void *cookie, int ret) {
-    (void)cookie;
-    g_uv_ocb_r = (int32_t)ret;
-    g_aud_dirty = 1u;
-}
-
-static void on_uv_ev_cb(void *cookie, int ev, int ret, const char *extra) {
-    (void)cookie; (void)extra;
-    g_uv_ev_id = (int32_t)ev;
-    g_uv_ev_r  = (int32_t)ret;
-    g_aud_dirty = 1u;
-}
 
 static void write_wav_header(uint8_t *hdr, uint32_t num_samples) {
     uint32_t data_sz = num_samples * 2u;
@@ -322,10 +298,9 @@ static void gen_arp_wav(const char *path, const float *notes, int count, uint32_
         ph += (2.0f * PI_F * freq) * (1.0f / (float)WAV_SR);
         if (ph > 2.0f * PI_F) ph -= 2.0f * PI_F;
         float env = (li < 24u) ? ((float)li * (1.0f / 24.0f)) : (1.0f - lt * 0.65f);
-        /* Crisp warm square-sine hybrid */
+        /* Soft pure sine for subtle inconspicuous chime */
         float sn = f_sin(ph);
-        float sq = sn >= 0.0f ? 0.35f : -0.35f;
-        int32_t s = (int32_t)((sn * 0.72f + sq) * env * amp * 24000.0f);
+        int32_t s = (int32_t)(sn * env * amp * 22000.0f);
         if (s > 32767) s = 32767;
         if (s < -32767) s = -32767;
         g_wav_pcm[i] = (int16_t)s;
@@ -343,56 +318,17 @@ static int wav_exists(const char *path) {
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    if (wav_exists("/data/native/cb_16k_v2.ok")) return;
-    gen_sweep_wav("/data/native/cb_pad.wav", 120u,  520.0f,  780.0f,   0.0f, 0.95f);
-    gen_sweep_wav("/data/native/cb_brk.wav", 130u,  880.0f, 1340.0f,   0.0f, 0.95f);
-    gen_sweep_wav("/data/native/cb_stl.wav", 130u,  340.0f,  290.0f, 820.0f, 0.95f);
-    gen_sweep_wav("/data/native/cb_los.wav", 240u,  440.0f,  165.0f,   0.0f, 0.95f);
+    if (wav_exists("/data/native/cb_16k_v3.ok")) return;
+    /* Short, small, deep thump on tile destroy */
+    gen_sweep_wav("/data/native/cb_brk.wav", 95u, 220.0f, 95.0f, 0.0f, 0.58f);
+    /* Soft, inconspicuous two-note chime on power-up */
     {
-        static const float cmb[2] = { 1046.5f, 1568.0f };
-        gen_arp_wav("/data/native/cb_cmb.wav", cmb, 2, 75u, 0.95f);
+        static const float pku[2] = { 330.0f, 440.0f };
+        gen_arp_wav("/data/native/cb_pku.wav", pku, 2, 55u, 0.52f);
     }
     {
-        static const float pku[3] = { 1046.5f, 1318.5f, 1568.0f };
-        gen_arp_wav("/data/native/cb_pku.wav", pku, 3, 65u, 0.98f);
-    }
-    {
-        static const float clr[4] = { 1046.5f, 1318.5f, 1568.0f, 2093.0f };
-        gen_arp_wav("/data/native/cb_clr.wav", clr, 4, 62u, 0.98f);
-    }
-    {
-        void *fp = fw_fopen("/data/native/cb_16k_v2.ok", "wb");
+        void *fp = fw_fopen("/data/native/cb_16k_v3.ok", "wb");
         if (fp) { fw_fwrite("1", 1u, 1u, fp); fw_fflush(fp); fw_fclose(fp); }
-    }
-}
-
-static void on_snd_ev(void *ev) {
-    if (!ev) return;
-    const uint8_t *b = (const uint8_t *)ev;
-    uint8_t cmd = b[8];
-    uint32_t h = *(const uint32_t *)(b + 4);
-    int32_t ret = *(const int32_t *)(b + 12);
-    g_aud_cnt++;
-    g_aud_h = h;
-    g_aud_cmd = (int32_t)cmd;
-    g_aud_ret = ret;
-    g_aud_dirty = 1u;
-    if ((cmd & 0xFDu) == 49u) {
-        g_snd_opening = 0u;
-        if (!g_page_alive) {
-            if (h != 0u) {
-                fw_audio_stop(h);
-                fw_audio_close(h);
-            }
-            g_snd_handle = 0u;
-            return;
-        }
-        g_snd_handle = h;
-    } else if (cmd == 56u) {
-        g_snd_handle = 0u;
-        g_snd_opening = 0u;
-    } else {
-        g_snd_opening = 0u;
     }
 }
 
@@ -402,12 +338,6 @@ static void audio_shutdown(void) {
         uv_pl_close(g_uv_h, 0, NULL);
         g_uv_h = NULL;
     }
-    if (g_snd_handle != 0u) {
-        fw_audio_stop(g_snd_handle);
-        fw_audio_close(g_snd_handle);
-        g_snd_handle = 0u;
-    }
-    g_snd_opening = 0u;
 }
 
 /* ---- Game & VFX state ---- */
@@ -491,6 +421,7 @@ static struct {
     /* Dirty-state caches (prevents redundant LVGL invalidations!) */
     int32_t  c_pad_style;
     int32_t  c_pad_x;
+    int32_t  c_pad_y;
     int32_t  c_pad_h;
     int32_t  c_ball_style;
     int32_t  c_shake_x;
@@ -500,6 +431,12 @@ static struct {
     uint8_t  c_pause_vis;
     uint8_t  c_serve_vis;
     uint8_t  c_pk_type[MAX_PICKUPS];
+    uint8_t  c_pk_vis[MAX_PICKUPS];
+    uint8_t  c_ball_vis[MAX_BALLS];
+    uint8_t  c_trail_vis[MAX_BALLS][TRAIL_LEN];
+    uint8_t  c_part_vis[MAX_PARTS];
+    uint8_t  c_ring_vis[MAX_RINGS];
+    uint8_t  c_popup_vis[MAX_POPUPS];
 
     brick_t    bricks[BRICK_CNT];
     ball_t     balls[MAX_BALLS];
@@ -559,19 +496,25 @@ static char ov_stats_buf[72];
 static void play_sfx(const char *wav_path, uint8_t force) {
     if (!G.sfx_on || !g_page_alive) return;
     if (!g_wavs_ready) init_arcade_wavs();
-    if (!force && (G.frame - g_last_sfx_frame) < 6u) return;
+    if (!force && (G.frame - g_last_sfx_frame) < 7u) return;
     g_last_sfx_frame = G.frame;
     if (g_uv_h == NULL) {
         void *loop = *(void * volatile *)0x3C4782B0u;
         if (!loop) return;
-        g_uv_h = uv_pl_open(loop, "Music", on_uv_open_cb, NULL);
+        g_uv_h = uv_pl_open(loop, "Music", NULL, NULL);
         if (!g_uv_h) return;
-        uv_pl_listen(g_uv_h, on_uv_ev_cb);
     } else {
         uv_pl_reset(g_uv_h, NULL, NULL);
     }
     uv_pl_prep(g_uv_h, wav_path, "", NULL, NULL, NULL);
     uv_pl_start(g_uv_h, "Music", NULL, NULL);
+}
+
+static void play_micro_buzz(void) {
+    if (!g_page_alive) return;
+    if ((G.frame - g_last_vib_frame) < 4u) return;
+    g_last_vib_frame = G.frame;
+    fw_vib_play(1u); /* CROWN micro-tick: minimum possible haptic pulse */
 }
 
 /* ---- Persistence (/data/native/cb.cfg) ---- */
@@ -754,19 +697,23 @@ static void spawn_score_popup(float x, float y, int32_t pts, int32_t combo) {
 static void clear_vfx(void) {
     for (int i = 0; i < MAX_PARTS; i++) {
         G.parts[i].life = 0;
+        G.c_part_vis[i] = 0u;
         if (ui_parts[i]) lv_obj_add_flag(ui_parts[i], LV_OBJ_FLAG_HIDDEN);
     }
     for (int i = 0; i < MAX_RINGS; i++) {
         G.rings[i].life = 0;
+        G.c_ring_vis[i] = 0u;
         if (ui_rings[i]) lv_obj_add_flag(ui_rings[i], LV_OBJ_FLAG_HIDDEN);
     }
     for (int i = 0; i < MAX_POPUPS; i++) {
         G.popups[i].life = 0;
+        G.c_popup_vis[i] = 0u;
         if (ui_popups[i]) lv_obj_add_flag(ui_popups[i], LV_OBJ_FLAG_HIDDEN);
     }
     for (int i = 0; i < MAX_BALLS; i++) {
         G.balls[i].trail_cnt = 0;
         for (int t = 0; t < TRAIL_LEN; t++) {
+            G.c_trail_vis[i][t] = 0u;
             if (ui_trails[i][t]) lv_obj_add_flag(ui_trails[i][t], LV_OBJ_FLAG_HIDDEN);
         }
     }
@@ -911,7 +858,6 @@ static void launch_ball(void) {
         G.pad_flash = 5;
         spawn_particles(G.balls[0].x, G.balls[0].y, 0x006FE6FFu, 4, 1.5f, 4.0f, 6.0f);
     }
-    play_sfx("/data/native/cb_pad.wav", 1u);
     G.ov_dirty = 1;
 }
 
@@ -986,8 +932,6 @@ static void break_brick(int idx) {
         br->hit_flash = 4;
         sync_brick_ui(idx);
         spawn_particles(cx, cy, 0x00FFB84Du, 4, 2.0f, 4.8f, 6.0f);
-        trigger_shake(2);
-        play_sfx("/data/native/cb_stl.wav", 0u);
         return;
     }
 
@@ -1008,8 +952,8 @@ static void break_brick(int idx) {
     spawn_particles(cx, cy, col, 4, 2.0f, 5.6f, 8.0f);
     spawn_ring(cx, cy, brick_rim(br->ch, 1));
     spawn_score_popup(cx, cy, pts, G.combo);
-    trigger_shake((br->ch == 's' || G.combo >= 3) ? 4 : 2);
-    play_sfx(G.combo >= 3 ? "/data/native/cb_cmb.wav" : "/data/native/cb_brk.wav", 0u);
+    play_micro_buzz();
+    play_sfx("/data/native/cb_brk.wav", 0u);
 
     if (G.left > 0 && rand_f() < PICKUP_CHANCE) {
         for (int i = 0; i < MAX_PICKUPS; i++) {
@@ -1121,7 +1065,6 @@ static void move_ball(ball_t *b, float frac, float speed) {
                 G.pad_flash = 5;
                 spawn_particles(PADDLE_X - 2.0f, b->y, G.wide > 0 ? 0x00FFD54Fu : 0x006FE6FFu, 4, 1.8f, 4.2f, 6.0f);
             }
-            play_sfx("/data/native/cb_pad.wav", 0u);
             return;
         }
     }
@@ -1235,7 +1178,6 @@ static void step_game(void) {
         G.ov_dirty = 1;
         for (int i = 0; i < MAX_PICKUPS; i++) G.pickups[i].active = 0;
         spawn_clear_fireworks();
-        play_sfx("/data/native/cb_clr.wav", 1u);
         return;
     }
 
@@ -1255,8 +1197,6 @@ static void step_game(void) {
 
     if (alive_balls == 0) {
         G.lives--;
-        trigger_shake(6);
-        play_sfx("/data/native/cb_los.wav", 1u);
         if (G.lives <= 0) {
             G.phase = PHASE_OVER;
             G.ov_dirty = 1;
@@ -1282,7 +1222,10 @@ static void update_paddle_ui(void) {
         G.c_pad_x = px;
         lv_obj_set_x(ui_pad, px);
     }
-    lv_obj_set_y(ui_pad, top);
+    if (top != G.c_pad_y) {
+        G.c_pad_y = top;
+        lv_obj_set_y(ui_pad, top);
+    }
     if (h != G.c_pad_h) {
         G.c_pad_h = h;
         lv_obj_set_height(ui_pad, h);
@@ -1319,18 +1262,8 @@ static void update_paddle_ui(void) {
 }
 
 static void update_rails_and_shake(void) {
-    /* Shake: ONLY call lv_set_translate when offset actually changes! */
-    int32_t sx = 0, sy = 0;
-    if (G.fx_on && G.shake > 0) {
-        int32_t mag = (int32_t)G.shake;
-        sx = (G.frame & 1u) ? mag : -mag;
-        sy = (G.frame & 2u) ? (mag >> 1) : -(mag >> 1);
-    }
-    if (ui_arena && (sx != G.c_shake_x || sy != G.c_shake_y)) {
-        G.c_shake_x = sx;
-        G.c_shake_y = sy;
-        lv_set_translate(ui_arena, sx, sy);
-    }
+    /* Full-screen ui_arena translate shake intentionally disabled: translating a 432x514
+       container invalidates all 48 bricks every frame and drops FPS from 60 to ~20. */
 
     /* Rails: ONLY re-style on 0 <-> 1 transition! */
     uint8_t rl = (G.fx_on && G.rail_l_flash > 0) ? 1u : 0u;
@@ -1361,12 +1294,16 @@ static void update_vfx_ui(void) {
             float t = (float)pt->life / (float)pt->max_life;
             int32_t sz = (int32_t)(pt->size * (0.35f + 0.65f * t));
             if (sz < 3) sz = 3;
-            lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+            if (!G.c_part_vis[i]) {
+                G.c_part_vis[i] = 1u;
+                lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+                lv_set_bg_color(o, pt->color);
+            }
             lv_set_pos(o, (int32_t)pt->x - (sz >> 1), (int32_t)pt->y - (sz >> 1));
             lv_set_size(o, sz, sz);
-            lv_set_bg_color(o, pt->color);
-            lv_set_opa(o, (uint32_t)(t * 255.0f));
-        } else {
+            lv_set_bg_opa(o, (uint32_t)(t * 255.0f));
+        } else if (G.c_part_vis[i]) {
+            G.c_part_vis[i] = 0u;
             lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         }
     }
@@ -1377,14 +1314,18 @@ static void update_vfx_ui(void) {
         ring_t *rg = &G.rings[i];
         if (rg->life > 0) {
             float prog = 1.0f - ((float)rg->life / (float)rg->max_life);
-            int32_t d = 18 + (int32_t)(prog * 52.0f);
+            int32_t d = 18 + (int32_t)(prog * 44.0f);
             uint32_t opa = (uint32_t)((1.0f - prog) * 230.0f);
-            lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+            if (!G.c_ring_vis[i]) {
+                G.c_ring_vis[i] = 1u;
+                lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+                lv_set_border_color(o, rg->color);
+            }
             lv_set_pos(o, (int32_t)rg->cx - (d >> 1), (int32_t)rg->cy - (d >> 1));
             lv_set_size(o, d, d);
-            lv_set_border_color(o, rg->color);
             lv_set_border_opa(o, opa);
-        } else {
+        } else if (G.c_ring_vis[i]) {
+            G.c_ring_vis[i] = 0u;
             lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         }
     }
@@ -1396,10 +1337,14 @@ static void update_vfx_ui(void) {
         if (pu->life > 0) {
             float t = (float)pu->life / (float)pu->max_life;
             uint32_t opa = t > 0.60f ? 255u : (uint32_t)((t / 0.60f) * 255.0f);
-            lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+            if (!G.c_popup_vis[i]) {
+                G.c_popup_vis[i] = 1u;
+                lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+            }
             lv_set_pos(o, (int32_t)pu->x, (int32_t)pu->y);
             lv_set_text_opa(o, opa);
-        } else {
+        } else if (G.c_popup_vis[i]) {
+            G.c_popup_vis[i] = 0u;
             lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         }
     }
@@ -1485,11 +1430,6 @@ static void update_hud_and_overlay(void) {
         else    lv_obj_add_flag(ui_btn_pause, LV_OBJ_FLAG_HIDDEN);
     }
 
-    if (g_aud_dirty) {
-        g_aud_dirty = 0u;
-        if (G.phase == PHASE_TITLE) G.ov_dirty = 1;
-    }
-
     if (ui_overlay && G.ov_dirty) {
         G.ov_dirty = 0;
         int show_ov = (G.phase == PHASE_TITLE || G.phase == PHASE_CLEAR ||
@@ -1504,13 +1444,7 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, "v27 OR");
-                p = fmt_i(p, end, g_uv_ocb_r);
-                p = fmt_s(p, end, " E");
-                p = fmt_i(p, end, g_uv_ev_id);
-                p = fmt_s(p, end, " R");
-                p = fmt_i(p, end, g_uv_ev_r);
-                p = fmt_s(p, end, "\nBEST  ");
+                p = fmt_s(p, end, "60 FPS ARCADE\nBEST  ");
                 p = fmt_i(p, end, G.best);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
@@ -1578,11 +1512,13 @@ static void render_frame(void) {
         lv_obj_t *bo = ui_balls[i];
         if (b->active) {
             if (bo) {
-                lv_obj_clear_flag(bo, LV_OBJ_FLAG_HIDDEN);
+                if (!G.c_ball_vis[i]) {
+                    G.c_ball_vis[i] = 1u;
+                    lv_obj_clear_flag(bo, LV_OBJ_FLAG_HIDDEN);
+                }
                 lv_set_pos(bo, (int32_t)(b->x - BALL_R), (int32_t)(b->y - BALL_R));
                 if (restyle_balls) {
                     lv_set_border_color(bo, ball_rim);
-                    lv_set_outline(bo, G.fx_on ? 2u : 0u, trail_col, 110u, 0u);
                 }
             }
             if (G.fx_on) {
@@ -1591,22 +1527,32 @@ static void render_frame(void) {
                     if (!to) continue;
                     if (G.phase == PHASE_PLAY && t < b->trail_cnt) {
                         int32_t sz = trail_sz[t];
-                        lv_obj_clear_flag(to, LV_OBJ_FLAG_HIDDEN);
+                        if (!G.c_trail_vis[i][t]) {
+                            G.c_trail_vis[i][t] = 1u;
+                            lv_obj_clear_flag(to, LV_OBJ_FLAG_HIDDEN);
+                        }
                         lv_set_pos(to, (int32_t)b->tx[t] - (sz >> 1), (int32_t)b->ty[t] - (sz >> 1));
                         if (restyle_balls) {
                             lv_set_bg_color(to, trail_col);
                             lv_set_bg_opa(to, trail_op[t]);
                         }
-                    } else {
+                    } else if (G.c_trail_vis[i][t]) {
+                        G.c_trail_vis[i][t] = 0u;
                         lv_obj_add_flag(to, LV_OBJ_FLAG_HIDDEN);
                     }
                 }
             }
         } else {
-            if (bo) lv_obj_add_flag(bo, LV_OBJ_FLAG_HIDDEN);
+            if (bo && G.c_ball_vis[i]) {
+                G.c_ball_vis[i] = 0u;
+                lv_obj_add_flag(bo, LV_OBJ_FLAG_HIDDEN);
+            }
             if (G.fx_on) {
                 for (int t = 0; t < TRAIL_LEN; t++) {
-                    if (ui_trails[i][t]) lv_obj_add_flag(ui_trails[i][t], LV_OBJ_FLAG_HIDDEN);
+                    if (ui_trails[i][t] && G.c_trail_vis[i][t]) {
+                        G.c_trail_vis[i][t] = 0u;
+                        lv_obj_add_flag(ui_trails[i][t], LV_OBJ_FLAG_HIDDEN);
+                    }
                 }
             }
         }
@@ -1617,14 +1563,18 @@ static void render_frame(void) {
         lv_obj_t *o = ui_pickups[i];
         if (!o) continue;
         if (G.pickups[i].active) {
-            lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+            if (!G.c_pk_vis[i]) {
+                G.c_pk_vis[i] = 1u;
+                lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+            }
             lv_set_pos(o, (int32_t)(G.pickups[i].x - PICKUP_R), (int32_t)(G.pickups[i].y - PICKUP_R));
             if (G.pickups[i].type != G.c_pk_type[i]) {
                 G.c_pk_type[i] = G.pickups[i].type;
                 lv_set_bg_color(o, pickup_color(G.pickups[i].type));
                 if (ui_pickup_lbl[i]) lv_label_set_text(ui_pickup_lbl[i], pickup_char(G.pickups[i].type));
             }
-        } else {
+        } else if (G.c_pk_vis[i]) {
+            G.c_pk_vis[i] = 0u;
             lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         }
     }
@@ -1730,7 +1680,7 @@ static void on_sfx_click(lv_event_t *e) {
     G.sfx_on = !G.sfx_on;
     sync_setting_buttons();
     save_cfg();
-    if (G.sfx_on) play_sfx("/data/native/cb_pad.wav", 1u);
+    if (G.sfx_on) play_sfx("/data/native/cb_brk.wav", 1u);
 }
 
 static void on_dir_click(lv_event_t *e) {
@@ -1786,13 +1736,20 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     G.ov_dirty = 1;
 
     /* Reset dirty caches */
-    G.c_pad_style = -1; G.c_pad_x = -999; G.c_pad_h = -1;
+    G.c_pad_style = -1; G.c_pad_x = -999; G.c_pad_y = -999; G.c_pad_h = -1;
     G.c_ball_style = -1;
     G.c_shake_x = 0; G.c_shake_y = 0;
     G.c_rl = G.c_rt = G.c_rb = 0u;
     G.c_hud_lvl = G.c_hud_score = G.c_hud_lives = G.c_hud_sflash = G.c_hud_wsec = G.c_hud_ssec = -1;
     G.c_pause_vis = 2u; G.c_serve_vis = 2u;
-    for (int i = 0; i < MAX_PICKUPS; i++) G.c_pk_type[i] = 255u;
+    for (int i = 0; i < MAX_PICKUPS; i++) { G.c_pk_type[i] = 255u; G.c_pk_vis[i] = 0u; }
+    for (int i = 0; i < MAX_BALLS; i++) {
+        G.c_ball_vis[i] = 0u;
+        for (int t = 0; t < TRAIL_LEN; t++) G.c_trail_vis[i][t] = 0u;
+    }
+    for (int i = 0; i < MAX_PARTS; i++)  G.c_part_vis[i] = 0u;
+    for (int i = 0; i < MAX_RINGS; i++)  G.c_ring_vis[i] = 0u;
+    for (int i = 0; i < MAX_POPUPS; i++) G.c_popup_vis[i] = 0u;
 
     for (int i = 0; i < MAX_BALLS; i++) G.balls[i].active = 0;
     for (int i = 0; i < MAX_PICKUPS; i++) G.pickups[i].active = 0;
