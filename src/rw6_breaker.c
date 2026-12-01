@@ -313,24 +313,35 @@ static void gen_arp_wav(const char *path, const float *notes, int count, uint32_
     save_wav(path, total);
 }
 
+static int wav_exists(const char *path) {
+    void *fp = fw_fopen(path, "rb");
+    if (!fp) return 0;
+    fw_fclose(fp);
+    return 1;
+}
+
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    gen_sweep_wav("/tmp/cb_pad.wav", 45u,  520.0f,  780.0f,   0.0f, 0.85f);
-    gen_sweep_wav("/tmp/cb_brk.wav", 55u,  880.0f, 1340.0f,   0.0f, 0.90f);
-    gen_sweep_wav("/tmp/cb_stl.wav", 55u,  340.0f,  290.0f, 820.0f, 0.90f);
-    gen_sweep_wav("/tmp/cb_los.wav", 175u, 440.0f,  165.0f,   0.0f, 0.90f);
+    if (wav_exists("/data/native/cb_clr.wav")) {
+        g_wav_ok = 1u;
+        return;
+    }
+    gen_sweep_wav("/data/native/cb_pad.wav", 45u,  520.0f,  780.0f,   0.0f, 0.85f);
+    gen_sweep_wav("/data/native/cb_brk.wav", 55u,  880.0f, 1340.0f,   0.0f, 0.90f);
+    gen_sweep_wav("/data/native/cb_stl.wav", 55u,  340.0f,  290.0f, 820.0f, 0.90f);
+    gen_sweep_wav("/data/native/cb_los.wav", 175u, 440.0f,  165.0f,   0.0f, 0.90f);
     {
         static const float cmb[2] = { 1046.5f, 1568.0f };
-        gen_arp_wav("/tmp/cb_cmb.wav", cmb, 2, 42u, 0.90f);
+        gen_arp_wav("/data/native/cb_cmb.wav", cmb, 2, 42u, 0.90f);
     }
     {
         static const float pku[3] = { 1046.5f, 1318.5f, 1568.0f };
-        gen_arp_wav("/tmp/cb_pku.wav", pku, 3, 45u, 0.95f);
+        gen_arp_wav("/data/native/cb_pku.wav", pku, 3, 45u, 0.95f);
     }
     {
         static const float clr[4] = { 1046.5f, 1318.5f, 1568.0f, 2093.0f };
-        gen_arp_wav("/tmp/cb_clr.wav", clr, 4, 58u, 0.95f);
+        gen_arp_wav("/data/native/cb_clr.wav", clr, 4, 58u, 0.95f);
     }
 }
 
@@ -871,7 +882,7 @@ static void launch_ball(void) {
         G.pad_flash = 5;
         spawn_particles(G.balls[0].x, G.balls[0].y, 0x006FE6FFu, 4, 1.5f, 4.0f, 6.0f);
     }
-    play_sfx("/tmp/cb_pad.wav", 1u);
+    play_sfx("/data/native/cb_pad.wav", 1u);
     G.ov_dirty = 1;
 }
 
@@ -934,7 +945,7 @@ static void apply_pickup(uint8_t type, float px, float py) {
         spawn_particles(px, py, col, 6, 2.0f, 5.2f, 8.0f);
         spawn_popup(px - 32.0f, py, col, label);
     }
-    play_sfx("/tmp/cb_pku.wav", 1u);
+    play_sfx("/data/native/cb_pku.wav", 1u);
 }
 
 static void break_brick(int idx) {
@@ -947,7 +958,7 @@ static void break_brick(int idx) {
         sync_brick_ui(idx);
         spawn_particles(cx, cy, 0x00FFB84Du, 4, 2.0f, 4.8f, 6.0f);
         trigger_shake(2);
-        play_sfx("/tmp/cb_stl.wav", 0u);
+        play_sfx("/data/native/cb_stl.wav", 0u);
         return;
     }
 
@@ -969,7 +980,7 @@ static void break_brick(int idx) {
     spawn_ring(cx, cy, brick_rim(br->ch, 1));
     spawn_score_popup(cx, cy, pts, G.combo);
     trigger_shake((br->ch == 's' || G.combo >= 3) ? 4 : 2);
-    play_sfx(G.combo >= 3 ? "/tmp/cb_cmb.wav" : "/tmp/cb_brk.wav", 0u);
+    play_sfx(G.combo >= 3 ? "/data/native/cb_cmb.wav" : "/data/native/cb_brk.wav", 0u);
 
     if (G.left > 0 && rand_f() < PICKUP_CHANCE) {
         for (int i = 0; i < MAX_PICKUPS; i++) {
@@ -1081,7 +1092,7 @@ static void move_ball(ball_t *b, float frac, float speed) {
                 G.pad_flash = 5;
                 spawn_particles(PADDLE_X - 2.0f, b->y, G.wide > 0 ? 0x00FFD54Fu : 0x006FE6FFu, 4, 1.8f, 4.2f, 6.0f);
             }
-            play_sfx("/tmp/cb_pad.wav", 0u);
+            play_sfx("/data/native/cb_pad.wav", 0u);
             return;
         }
     }
@@ -1195,7 +1206,7 @@ static void step_game(void) {
         G.ov_dirty = 1;
         for (int i = 0; i < MAX_PICKUPS; i++) G.pickups[i].active = 0;
         spawn_clear_fireworks();
-        play_sfx("/tmp/cb_clr.wav", 1u);
+        play_sfx("/data/native/cb_clr.wav", 1u);
         return;
     }
 
@@ -1216,7 +1227,7 @@ static void step_game(void) {
     if (alive_balls == 0) {
         G.lives--;
         trigger_shake(6);
-        play_sfx("/tmp/cb_los.wav", 1u);
+        play_sfx("/data/native/cb_los.wav", 1u);
         if (G.lives <= 0) {
             G.phase = PHASE_OVER;
             G.ov_dirty = 1;
@@ -1689,7 +1700,7 @@ static void on_sfx_click(lv_event_t *e) {
     G.sfx_on = !G.sfx_on;
     sync_setting_buttons();
     save_cfg();
-    if (G.sfx_on) play_sfx("/tmp/cb_pad.wav", 1u);
+    if (G.sfx_on) play_sfx("/data/native/cb_pad.wav", 1u);
     G.ov_dirty = 1;
     update_hud_and_overlay();
 }
