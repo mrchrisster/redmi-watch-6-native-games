@@ -215,6 +215,34 @@ static volatile int32_t  g_aud_cmd = 0;
 static volatile int32_t  g_aud_ret = 0;
 static volatile uint8_t  g_aud_dirty = 0u;
 
+/* Direct media_uv_player_* bindings (verified from XIP veneers -> PSRAM) */
+typedef void *(*uv_pl_open_t)(void *loop, const char *stream, void (*cb)(void *, int), void *cookie);
+typedef int   (*uv_pl_prep_t)(void *h, const char *url, const char *opt, void *cb, void *a4, void *cookie);
+typedef int   (*uv_pl_start_t)(void *h, const char *stream, void (*cb)(void *, int), void *cookie);
+typedef int   (*uv_pl_close_t)(void *h, int pending, void *cb);
+#define uv_pl_open  ((uv_pl_open_t)(0x1C03C1A1u))
+#define uv_pl_prep  ((uv_pl_prep_t)(0x1C03C361u))
+#define uv_pl_start ((uv_pl_start_t)(0x1C03C521u))
+#define uv_pl_close ((uv_pl_close_t)(0x2C8AD4C1u))
+
+static void *g_uv_h = NULL;
+static volatile int32_t g_uv_prep_r = 99;
+static volatile int32_t g_uv_st_r   = 99;
+static volatile int32_t g_uv_ocb_r  = 99;
+static volatile int32_t g_uv_scb_r  = 99;
+
+static void on_uv_open_cb(void *cookie, int ret) {
+    (void)cookie;
+    g_uv_ocb_r = (int32_t)ret;
+    g_aud_dirty = 1u;
+}
+
+static void on_uv_start_cb(void *cookie, int ret) {
+    (void)cookie;
+    g_uv_scb_r = (int32_t)ret;
+    g_aud_dirty = 1u;
+}
+
 static void write_wav_header(uint8_t *hdr, uint32_t num_samples) {
     uint32_t data_sz = num_samples * 2u;
     uint32_t riff_sz = 36u + data_sz;
@@ -366,6 +394,10 @@ static void on_snd_ev(void *ev) {
 
 static void audio_shutdown(void) {
     g_page_alive = 0u;
+    if (g_uv_h != NULL) {
+        uv_pl_close(g_uv_h, 0, NULL);
+        g_uv_h = NULL;
+    }
     if (g_snd_handle != 0u) {
         fw_audio_stop(g_snd_handle);
         fw_audio_close(g_snd_handle);
@@ -1463,25 +1495,16 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                uint32_t uv_lp = *(volatile uint32_t *)0x3C4782B0u;
-                int32_t used_slots = 0;
-                for (int si = 0; si < 10; si++) {
-                    if (*(volatile uint32_t *)(0x3C4782B4u + (uint32_t)si * 36u + 4u) != 0u) {
-                        used_slots++;
-                    }
-                }
-                p = fmt_s(p, end, "v24 L");
-                p = fmt_i(p, end, uv_lp != 0u ? 1 : 0);
+                p = fmt_s(p, end, "v25 O");
+                p = fmt_i(p, end, g_uv_h != NULL ? 1 : 0);
+                p = fmt_s(p, end, " P");
+                p = fmt_i(p, end, g_uv_prep_r);
                 p = fmt_s(p, end, " S");
-                p = fmt_i(p, end, used_slots);
-                p = fmt_s(p, end, " A");
-                p = fmt_i(p, end, (int32_t)g_aud_cnt);
-                p = fmt_s(p, end, "\nH");
-                p = fmt_i(p, end, g_aud_h != 0u ? 1 : 0);
-                p = fmt_s(p, end, " C");
-                p = fmt_i(p, end, g_aud_cmd);
-                p = fmt_s(p, end, " R");
-                p = fmt_i(p, end, g_aud_ret);
+                p = fmt_i(p, end, g_uv_st_r);
+                p = fmt_s(p, end, "\nOR");
+                p = fmt_i(p, end, g_uv_ocb_r);
+                p = fmt_s(p, end, " SR");
+                p = fmt_i(p, end, g_uv_scb_r);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
                 lv_label_set_text(ui_ov_cta_lbl, "TAP TO PLAY");
@@ -1700,7 +1723,23 @@ static void on_sfx_click(lv_event_t *e) {
     G.sfx_on = !G.sfx_on;
     sync_setting_buttons();
     save_cfg();
-    if (G.sfx_on) play_sfx("/resource/misc/media/camera_click.mp3", 1u);
+    if (G.sfx_on) {
+        if (g_uv_h != NULL) {
+            uv_pl_close(g_uv_h, 0, NULL);
+            g_uv_h = NULL;
+        }
+        g_uv_prep_r = 99;
+        g_uv_st_r   = 99;
+        g_uv_ocb_r  = 99;
+        g_uv_scb_r  = 99;
+        void *loop = *(void * volatile *)0x3C4782B0u;
+        g_uv_h = uv_pl_open(loop, "Enforced", on_uv_open_cb, NULL);
+        if (g_uv_h != NULL) {
+            g_uv_prep_r = uv_pl_prep(g_uv_h, "/resource/misc/media/camera_click.mp3", "", NULL, NULL, NULL);
+            g_uv_st_r   = uv_pl_start(g_uv_h, "Enforced", on_uv_start_cb, NULL);
+        }
+        g_aud_dirty = 1u;
+    }
 }
 
 static void on_dir_click(lv_event_t *e) {
