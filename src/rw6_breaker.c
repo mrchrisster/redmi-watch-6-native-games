@@ -14,7 +14,6 @@
 
 #include <stdint.h>
 #include "platform/rw6/fw_3.200.085/miwear_system.h"
-#include "cb_test_audio.h"
 #ifdef RW6_HOTLOAD_MODULE
 #include "rw6_hotload.h"
 #endif
@@ -200,42 +199,15 @@ static char *fmt_i(char *p, char *end, int32_t v) {
     return p;
 }
 
-static char *fmt_x(char *p, char *end, uint32_t v) {
-    static const char HEX[17] = "0123456789ABCDEF";
-    for (int sh = 28; sh >= 0 && p < end; sh -= 4) {
-        *p++ = HEX[(v >> sh) & 0xFu];
-    }
-    return p;
-}
-
 /* ---- Synthesized Retro Arcade WAV Audio Engine ---- */
-#define WAV_SR      44100u
-#define WAV_MAX_SMP 4000u   /* ~90ms @ 44.1kHz = 8 KB scratch buffer */
-
-static const char SND_FMTS[3][6] = { "MP3", "M4A", "WAV" };
-static const char SND_PATHS[3][28] = {
-    "/data/native/cb_test.mp3",
-    "/data/native/cb_test.m4a",
-    "/data/native/cb_pad.wav"
-};
-static uint8_t  g_snd_fmt_idx = 0u;
+#define WAV_SR      16000u
+#define WAV_MAX_SMP 4000u   /* max 250ms @ 16kHz = 8 KB scratch buffer */
 
 static int16_t  g_wav_pcm[WAV_MAX_SMP];
 static volatile uint32_t g_snd_handle = 0u;
 static volatile uint8_t  g_snd_opening = 0u;
 static volatile uint8_t  g_page_alive = 0u;
-static volatile uint32_t g_snd_ev_cnt = 0u;
-static volatile uint32_t g_snd_last_cmd = 0u;
-static volatile uint32_t g_snd_w0 = 0u;
-static volatile uint32_t g_snd_w1 = 0u;
-static volatile uint32_t g_snd_w2 = 0u;
-static volatile uint32_t g_snd_w3 = 0u;
-static volatile uint8_t  g_snd_dirty = 0u;
-static int32_t  g_dump_state = 0; /* 0=idle, 1=uploading, 2=done */
-static int32_t  g_dump_chunk = 0;
-static char     g_dump_rc[16];
 static uint8_t  g_wavs_ready = 0u;
-static uint8_t  g_wav_ok = 0u;
 static uint32_t g_last_sfx_frame = 0u;
 
 static void write_wav_header(uint8_t *hdr, uint32_t num_samples) {
@@ -266,11 +238,10 @@ static void save_wav(const char *path, uint32_t nsmp) {
     if (!fp) return;
     uint8_t hdr[44];
     write_wav_header(hdr, nsmp);
-    uint32_t w1 = fw_fwrite(hdr, 1u, 44u, fp);
-    uint32_t w2 = fw_fwrite(g_wav_pcm, 2u, nsmp, fp);
+    fw_fwrite(hdr, 1u, 44u, fp);
+    fw_fwrite(g_wav_pcm, 2u, nsmp, fp);
     fw_fflush(fp);
     fw_fclose(fp);
-    if (w1 == 44u && w2 == nsmp) g_wav_ok = 1u;
 }
 
 /* Tone sweep: f0 -> f1 with fast attack + exponential decay */
@@ -332,45 +303,28 @@ static int wav_exists(const char *path) {
     return 1;
 }
 
-static void save_raw_file(const char *path, const uint8_t *buf, uint32_t len) {
-    void *fp = fw_fopen(path, "wb");
-    if (!fp) return;
-    fw_fwrite(buf, 1u, len, fp);
-    fw_fflush(fp);
-    fw_fclose(fp);
-}
-
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    if (!wav_exists("/data/native/cb_test.mp3")) {
-        save_raw_file("/data/native/cb_test.mp3", CB_TEST_MP3, (uint32_t)sizeof(CB_TEST_MP3));
-    }
-    if (!wav_exists("/data/native/cb_test.m4a")) {
-        save_raw_file("/data/native/cb_test.m4a", CB_TEST_M4A, (uint32_t)sizeof(CB_TEST_M4A));
-    }
-    if (wav_exists("/data/native/cb_44k.ok")) {
-        g_wav_ok = 1u;
-        return;
-    }
+    if (wav_exists("/data/native/cb_16k.ok")) return;
     gen_sweep_wav("/data/native/cb_pad.wav", 45u,  520.0f,  780.0f,   0.0f, 0.85f);
     gen_sweep_wav("/data/native/cb_brk.wav", 55u,  880.0f, 1340.0f,   0.0f, 0.90f);
     gen_sweep_wav("/data/native/cb_stl.wav", 55u,  340.0f,  290.0f, 820.0f, 0.90f);
-    gen_sweep_wav("/data/native/cb_los.wav", 85u,  440.0f,  165.0f,   0.0f, 0.90f);
+    gen_sweep_wav("/data/native/cb_los.wav", 175u, 440.0f,  165.0f,   0.0f, 0.90f);
     {
         static const float cmb[2] = { 1046.5f, 1568.0f };
-        gen_arp_wav("/data/native/cb_cmb.wav", cmb, 2, 40u, 0.90f);
+        gen_arp_wav("/data/native/cb_cmb.wav", cmb, 2, 42u, 0.90f);
     }
     {
         static const float pku[3] = { 1046.5f, 1318.5f, 1568.0f };
-        gen_arp_wav("/data/native/cb_pku.wav", pku, 3, 28u, 0.95f);
+        gen_arp_wav("/data/native/cb_pku.wav", pku, 3, 45u, 0.95f);
     }
     {
         static const float clr[4] = { 1046.5f, 1318.5f, 1568.0f, 2093.0f };
-        gen_arp_wav("/data/native/cb_clr.wav", clr, 4, 22u, 0.95f);
+        gen_arp_wav("/data/native/cb_clr.wav", clr, 4, 58u, 0.95f);
     }
     {
-        void *fp = fw_fopen("/data/native/cb_44k.ok", "wb");
+        void *fp = fw_fopen("/data/native/cb_16k.ok", "wb");
         if (fp) { fw_fwrite("1", 1u, 1u, fp); fw_fflush(fp); fw_fclose(fp); }
     }
 }
@@ -379,13 +333,6 @@ static void on_snd_ev(void *ev) {
     if (!ev) return;
     const uint8_t *b = (const uint8_t *)ev;
     uint8_t cmd = b[8];
-    g_snd_ev_cnt++;
-    g_snd_last_cmd = (uint32_t)cmd;
-    g_snd_w0 = *(const uint32_t *)(b + 0);
-    g_snd_w1 = *(const uint32_t *)(b + 4);
-    g_snd_w2 = *(const uint32_t *)(b + 8);
-    g_snd_w3 = *(const uint32_t *)(b + 12);
-    g_snd_dirty = 1u;
     if ((cmd & 0xFDu) == 49u) {
         uint32_t h = *(const uint32_t *)(b + 4);
         g_snd_opening = 0u;
@@ -518,7 +465,6 @@ static struct {
 /* ---- LVGL UI handles ---- */
 static lv_timer_t *g_boot_timer  = NULL;
 static lv_timer_t *g_frame_timer = NULL;
-static lv_timer_t *g_dump_timer  = NULL;
 static void       *g_crown_sub   = NULL;
 
 static lv_obj_t *ui_bg = NULL;
@@ -572,7 +518,7 @@ static void play_sfx(const char *wav_path, uint8_t force) {
         fw_audio_restart(g_snd_handle, wav_path);
     } else if (!g_snd_opening) {
         g_snd_opening = 1u;
-        fw_audio_start(wav_path, "Music", on_snd_ev);
+        fw_audio_start(wav_path, "Metronome", on_snd_ev);
     }
 }
 
@@ -1487,11 +1433,6 @@ static void update_hud_and_overlay(void) {
         else    lv_obj_add_flag(ui_btn_pause, LV_OBJ_FLAG_HIDDEN);
     }
 
-    if (g_snd_dirty) {
-        g_snd_dirty = 0u;
-        G.ov_dirty = 1u;
-    }
-
     if (ui_overlay && G.ov_dirty) {
         G.ov_dirty = 0;
         int show_ov = (G.phase == PHASE_TITLE || G.phase == PHASE_CLEAR ||
@@ -1506,16 +1447,8 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                if (g_dump_state == 0) {
-                    p = fmt_s(p, end, (const char *)0x3C26AB00u);
-                    p = fmt_s(p, end, "\n");
-                    p = fmt_s(p, end, (const char *)0x3C26AB0Cu);
-                } else if (g_dump_state == 1) {
-                    p = fmt_s(p, end, "DUMPING FW\nCHUNK ");
-                    p = fmt_s(p, end, g_dump_rc);
-                } else {
-                    p = fmt_s(p, end, "FW DUMP DONE!\n29/29 SENT");
-                }
+                p = fmt_s(p, end, "60 FPS ARCADE\nBEST  ");
+                p = fmt_i(p, end, G.best);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
                 lv_label_set_text(ui_ov_cta_lbl, "TAP TO PLAY");
@@ -1729,103 +1662,12 @@ static void on_fx_click(lv_event_t *e) {
     save_cfg();
 }
 
-static void launch_dump_chunk(int idx) {
-    /* 0..7 = PSRAM 0x3C000000..0x3C3C0A80; 8..28 = XIP 0x2C0C0000..0x2CAE0FE8 */
-    if (idx < 0 || idx >= 29) return;
-    uint32_t addr, sz;
-    if (idx < 8) {
-        uint32_t off = (uint32_t)idx * 524288u;
-        addr = 0x3C000000u + off;
-        sz = 0x003C0A80u - off;
-        if (sz > 524288u) sz = 524288u;
-    } else {
-        uint32_t off = (uint32_t)(idx - 8) * 524288u;
-        addr = 0x2C0C0000u + off;
-        sz = 0x00A20FE8u - off;
-        if (sz > 524288u) sz = 524288u;
-    }
-    g_dump_chunk = idx;
-    {
-        char *p = g_dump_rc, *end = g_dump_rc + sizeof(g_dump_rc) - 1;
-        p = fmt_i(p, end, idx + 1);
-        p = fmt_s(p, end, "/29");
-        *p = '\0';
-    }
-
-    const uint8_t *src = (const uint8_t *)(uintptr_t)addr;
-    void *fp = fw_fopen("/tmp/fw_c.bin", "wb");
-    if (!fp) {
-        g_dump_state = 2;
-        g_dump_rc[0] = 'E'; g_dump_rc[1] = '\0';
-        g_snd_dirty = 1u;
-        return;
-    }
-    uint32_t off = 0u;
-    while (off < sz) {
-        uint32_t n = sz - off;
-        if (n > 65536u) n = 65536u;
-        fw_fwrite(src + off, 1u, n, fp);
-        off += n;
-    }
-    fw_fflush(fp);
-    fw_fclose(fp);
-
-    fw_remove("/tmp/cb_dump.done");
-    void *sp = fw_fopen("/tmp/cb_dump.sh", "wb");
-    if (sp) {
-        char cmd[160];
-        char *p = cmd, *end = cmd + sizeof(cmd) - 1;
-        p = fmt_s(p, end, "curl -s --connect-timeout 10 --max-time 90 -T /tmp/fw_c.bin http://192.168.0.148:8099/chunk/");
-        p = fmt_i(p, end, idx);
-        p = fmt_s(p, end, "\nrm /tmp/fw_c.bin\necho $? > /tmp/cb_dump.done\n");
-        *p = '\0';
-        fw_fwrite(cmd, 1u, (uint32_t)(p - cmd), sp);
-        fw_fflush(sp);
-        fw_fclose(sp);
-        g_dump_state = 1;
-        g_snd_dirty = 1u;
-        nsh_system("sh /tmp/cb_dump.sh &");
-    }
-}
-
-static void poll_audio_dump(void) {
-    if (g_dump_state != 1) return;
-    void *fp = fw_fopen("/tmp/cb_dump.done", "rb");
-    if (!fp) return;
-    fw_fclose(fp);
-    fw_remove("/tmp/cb_dump.done");
-    if (g_dump_chunk + 1 < 29) {
-        launch_dump_chunk(g_dump_chunk + 1);
-    } else {
-        g_dump_state = 2;
-        g_snd_dirty = 1u;
-    }
-}
-
-static void on_dump_timer(lv_timer_t *t) {
-    (void)t;
-    poll_audio_dump();
-    if (g_dump_state != 1 && g_dump_timer) {
-        lv_timer_delete(g_dump_timer);
-        g_dump_timer = NULL;
-    }
-}
-
 static void on_sfx_click(lv_event_t *e) {
     (void)e;
-    if (G.phase == PHASE_TITLE) {
-        if (g_dump_state != 1) {
-            launch_dump_chunk(2);
-            if (!g_dump_timer) g_dump_timer = lv_timer_create(on_dump_timer, 500u, NULL);
-        }
-    } else {
-        G.sfx_on = !G.sfx_on;
-        sync_setting_buttons();
-        save_cfg();
-        if (G.sfx_on) play_sfx("/data/native/cb_test.mp3", 1u);
-    }
-    G.ov_dirty = 1;
-    update_hud_and_overlay();
+    G.sfx_on = !G.sfx_on;
+    sync_setting_buttons();
+    save_cfg();
+    if (G.sfx_on) play_sfx("/data/native/cb_pad.wav", 1u);
 }
 
 static void on_dir_click(lv_event_t *e) {
@@ -1837,7 +1679,6 @@ static void on_dir_click(lv_event_t *e) {
 
 static void on_frame_timer(lv_timer_t *t) {
     (void)t;
-    if ((G.frame & 15u) == 0u) poll_audio_dump();
     step_game();
     render_frame();
 }
@@ -2200,7 +2041,6 @@ int module_initialize(void) {
 
 __attribute__((destructor, used, section(".text")))
 void module_uninitialize(void) {
-    if (g_dump_timer) { lv_timer_delete(g_dump_timer); g_dump_timer = NULL; }
     audio_shutdown();
     save_cfg();
     if (g_bound_hooks && g_bound_hooks->magic == RW6_HOOKS_MAGIC) {
@@ -2268,7 +2108,6 @@ int module_initialize(void) {
 
 __attribute__((destructor, used, section(".text")))
 void module_uninitialize(void) {
-    if (g_dump_timer) { lv_timer_delete(g_dump_timer); g_dump_timer = NULL; }
     audio_shutdown();
     save_cfg();
 }
