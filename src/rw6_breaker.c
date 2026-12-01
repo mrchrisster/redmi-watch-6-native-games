@@ -754,46 +754,42 @@ static void sync_brick_ui(int i) {
         if (!G.fx_on) {
             /* Ultra-fast FX: OFF clean white pop */
             lv_set_bg_color(o, 0x00FFFFFFu);
-            lv_set_bg_grad(o, LV_GRAD_DIR_NONE, 0x00FFFFFFu);
+            lv_set_bg_opa(o, 255u);
             lv_set_border_color(o, 0x00FFFFFFu);
-            lv_set_opa(o, 255u);
+            lv_set_border_opa(o, 255u);
         } else if (br->break_anim >= 7) {
             lv_set_pos(o, (int32_t)br->x - 2, (int32_t)br->y - 2);
             lv_set_size(o, (int32_t)BRICK_W + 4, (int32_t)BRICK_H + 4);
             lv_set_bg_color(o, 0x00FFFFFFu);
-            lv_set_bg_grad(o, LV_GRAD_DIR_NONE, 0x00FFFFFFu);
+            lv_set_bg_opa(o, 255u);
             lv_set_border_color(o, 0x00FFFFFFu);
-            lv_set_opa(o, 255u);
+            lv_set_border_opa(o, 255u);
         } else {
             float t = (float)br->break_anim / 6.0f;
             int32_t w = (int32_t)(BRICK_W * (0.30f + 0.70f * t));
             int32_t h = (int32_t)(BRICK_H * (0.30f + 0.70f * t));
             int32_t x = (int32_t)(br->x + (BRICK_W - (float)w) * 0.5f);
             int32_t y = (int32_t)(br->y + (BRICK_H - (float)h) * 0.5f);
+            uint32_t opa = (uint32_t)(t * 235.0f);
             lv_set_pos(o, x, y);
             lv_set_size(o, w, h);
             lv_set_bg_color(o, brick_bright(br->ch, 1));
-            lv_set_bg_grad(o, LV_GRAD_DIR_NONE, 0u);
+            lv_set_bg_opa(o, opa);
             lv_set_border_color(o, 0x00FFFFFFu);
-            lv_set_opa(o, (uint32_t)(t * 235.0f));
+            lv_set_border_opa(o, opa);
         }
     } else if (br->hp > 0) {
         lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
         lv_set_pos(o, (int32_t)br->x, (int32_t)br->y);
         lv_set_size(o, (int32_t)BRICK_W, (int32_t)BRICK_H);
-        lv_set_opa(o, 255u);
+        lv_set_bg_opa(o, 255u);
+        lv_set_border_opa(o, 255u);
         if (br->hit_flash > 0) {
             lv_set_bg_color(o, 0x00FFD27Au);
-            lv_set_bg_grad(o, LV_GRAD_DIR_NONE, 0u);
             lv_set_border_color(o, 0x00FFFFFFu);
-        } else if (G.fx_on) {
-            lv_set_bg_color(o, brick_deep(br->ch, br->hp));
-            lv_set_bg_grad(o, LV_GRAD_DIR_HOR, brick_bright(br->ch, br->hp));
-            lv_set_border_color(o, brick_rim(br->ch, br->hp));
         } else {
-            /* Flat solid neon fill when FX: OFF (zero gradient overhead!) */
+            /* Crisp solid neon fill + bright rim (zero VG-Lite gradient overhead!) */
             lv_set_bg_color(o, brick_bright(br->ch, br->hp));
-            lv_set_bg_grad(o, LV_GRAD_DIR_NONE, 0u);
             lv_set_border_color(o, brick_rim(br->ch, br->hp));
         }
     } else {
@@ -1137,7 +1133,7 @@ static void spawn_clear_fireworks(void) {
     trigger_shake(5);
 }
 
-static void step_game(void) {
+static void step_game(float dt_scale) {
     G.frame++;
     G.paddle_vel = G.paddle_vel * 0.5f + (G.paddle_y - G.last_pad_y) * 0.5f;
     G.last_pad_y = G.paddle_y;
@@ -1149,12 +1145,13 @@ static void step_game(void) {
     if (G.wide > 0) G.wide--;
     if (G.slow > 0) G.slow--;
 
-    G.speed = f_min(SPEED_MAX, G.speed + SPEED_RAMP);
+    G.speed = f_min(SPEED_MAX, G.speed + SPEED_RAMP * dt_scale);
     float speed = G.speed * (G.slow > 0 ? SLOW_FACTOR : 1.0f);
+    float step_dist = speed * dt_scale;
 
-    int sub = (int)(speed / 3.2f) + 1;
+    int sub = (int)(step_dist / 3.2f) + 1;
     if (sub < 1) sub = 1;
-    float frac = 1.0f / (float)sub;
+    float frac = dt_scale / (float)sub;
 
     int alive_balls = 0;
     for (int bi = 0; bi < MAX_BALLS; bi++) {
@@ -1196,7 +1193,7 @@ static void step_game(void) {
     for (int i = 0; i < MAX_PICKUPS; i++) {
         pickup_t *pk = &G.pickups[i];
         if (!pk->active) continue;
-        pk->x += PICKUP_SPEED;
+        pk->x += PICKUP_SPEED * dt_scale;
         int reach = (pk->x + PICKUP_R >= PADDLE_X && pk->x - PICKUP_R <= PADDLE_X + PADDLE_W);
         if (reach && pk->y + PICKUP_R >= G.paddle_y - extra && pk->y - PICKUP_R <= G.paddle_y + PADDLE_H + extra) {
             pk->active = 0;
@@ -1714,14 +1711,16 @@ static void on_dir_click(lv_event_t *e) {
 static void on_frame_timer(lv_timer_t *t) {
     (void)t;
     uint32_t t0 = lv_tick_get();
+    uint32_t dt_ms = 16u;
     if (g_bm_last_ms != 0u) {
-        uint32_t dt = t0 - g_bm_last_ms;
-        if (dt > g_bm_max_dt) g_bm_max_dt = dt;
+        dt_ms = t0 - g_bm_last_ms;
+        if (dt_ms > g_bm_max_dt) g_bm_max_dt = dt_ms;
     }
     g_bm_last_ms = t0;
     g_bm_frames++;
 
-    step_game();
+    float dt_scale = f_clamp((float)dt_ms * 0.06f, 0.4f, 2.2f);
+    step_game(dt_scale);
     render_frame();
 
     uint32_t cpu = lv_tick_get() - t0;
@@ -2045,7 +2044,7 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     render_frame();
 
     g_crown_sub = msg_subscribe(MIWEAR_MSG_CROWN, on_crown_msg, NULL, NULL);
-    g_frame_timer = lv_timer_create(on_frame_timer, 16u, NULL);
+    g_frame_timer = lv_timer_create(on_frame_timer, 12u, NULL);
     return 0;
 }
 
