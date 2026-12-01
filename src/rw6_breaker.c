@@ -217,20 +217,22 @@ static volatile uint8_t  g_aud_dirty = 0u;
 
 /* Direct media_uv_player_* bindings (verified from XIP veneers -> PSRAM) */
 typedef void *(*uv_pl_open_t)(void *loop, const char *stream, void (*cb)(void *, int), void *cookie);
+typedef int   (*uv_pl_listen_t)(void *h, void (*cb)(void *, int, int, const char *));
 typedef int   (*uv_pl_prep_t)(void *h, const char *url, const char *opt, void *cb, void *a4, void *cookie);
 typedef int   (*uv_pl_start_t)(void *h, const char *stream, void (*cb)(void *, int), void *cookie);
+typedef int   (*uv_pl_reset_t)(void *h, void *cb, void *cookie);
 typedef int   (*uv_pl_close_t)(void *h, int pending, void *cb);
-#define uv_pl_open  ((uv_pl_open_t)(0x1C03C1A1u))
-#define uv_pl_prep  ((uv_pl_prep_t)(0x1C03C361u))
-#define uv_pl_start ((uv_pl_start_t)(0x1C03C521u))
-#define uv_pl_close ((uv_pl_close_t)(0x2C8AD4C1u))
+#define uv_pl_open   ((uv_pl_open_t)(0x1C03C1A1u))
+#define uv_pl_listen ((uv_pl_listen_t)(0x1C03C321u))
+#define uv_pl_prep   ((uv_pl_prep_t)(0x1C03C361u))
+#define uv_pl_start  ((uv_pl_start_t)(0x1C03C521u))
+#define uv_pl_reset  ((uv_pl_reset_t)(0x2C8AACB9u))
+#define uv_pl_close  ((uv_pl_close_t)(0x2C8AD4C1u))
 
 static void *g_uv_h = NULL;
-static uint8_t g_uv_try = 0u;
-static volatile int32_t g_uv_prep_r = 99;
-static volatile int32_t g_uv_st_r   = 99;
 static volatile int32_t g_uv_ocb_r  = 99;
-static volatile int32_t g_uv_scb_r  = 99;
+static volatile int32_t g_uv_ev_id  = 0;
+static volatile int32_t g_uv_ev_r   = 0;
 
 static void on_uv_open_cb(void *cookie, int ret) {
     (void)cookie;
@@ -238,9 +240,10 @@ static void on_uv_open_cb(void *cookie, int ret) {
     g_aud_dirty = 1u;
 }
 
-static void on_uv_start_cb(void *cookie, int ret) {
-    (void)cookie;
-    g_uv_scb_r = (int32_t)ret;
+static void on_uv_ev_cb(void *cookie, int ev, int ret, const char *extra) {
+    (void)cookie; (void)extra;
+    g_uv_ev_id = (int32_t)ev;
+    g_uv_ev_r  = (int32_t)ret;
     g_aud_dirty = 1u;
 }
 
@@ -340,25 +343,25 @@ static int wav_exists(const char *path) {
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    if (wav_exists("/data/native/cb_16k.ok")) return;
-    gen_sweep_wav("/data/native/cb_pad.wav", 45u,  520.0f,  780.0f,   0.0f, 0.85f);
-    gen_sweep_wav("/data/native/cb_brk.wav", 55u,  880.0f, 1340.0f,   0.0f, 0.90f);
-    gen_sweep_wav("/data/native/cb_stl.wav", 55u,  340.0f,  290.0f, 820.0f, 0.90f);
-    gen_sweep_wav("/data/native/cb_los.wav", 175u, 440.0f,  165.0f,   0.0f, 0.90f);
+    if (wav_exists("/data/native/cb_16k_v2.ok")) return;
+    gen_sweep_wav("/data/native/cb_pad.wav", 120u,  520.0f,  780.0f,   0.0f, 0.95f);
+    gen_sweep_wav("/data/native/cb_brk.wav", 130u,  880.0f, 1340.0f,   0.0f, 0.95f);
+    gen_sweep_wav("/data/native/cb_stl.wav", 130u,  340.0f,  290.0f, 820.0f, 0.95f);
+    gen_sweep_wav("/data/native/cb_los.wav", 240u,  440.0f,  165.0f,   0.0f, 0.95f);
     {
         static const float cmb[2] = { 1046.5f, 1568.0f };
-        gen_arp_wav("/data/native/cb_cmb.wav", cmb, 2, 42u, 0.90f);
+        gen_arp_wav("/data/native/cb_cmb.wav", cmb, 2, 75u, 0.95f);
     }
     {
         static const float pku[3] = { 1046.5f, 1318.5f, 1568.0f };
-        gen_arp_wav("/data/native/cb_pku.wav", pku, 3, 45u, 0.95f);
+        gen_arp_wav("/data/native/cb_pku.wav", pku, 3, 65u, 0.98f);
     }
     {
         static const float clr[4] = { 1046.5f, 1318.5f, 1568.0f, 2093.0f };
-        gen_arp_wav("/data/native/cb_clr.wav", clr, 4, 58u, 0.95f);
+        gen_arp_wav("/data/native/cb_clr.wav", clr, 4, 62u, 0.98f);
     }
     {
-        void *fp = fw_fopen("/data/native/cb_16k.ok", "wb");
+        void *fp = fw_fopen("/data/native/cb_16k_v2.ok", "wb");
         if (fp) { fw_fwrite("1", 1u, 1u, fp); fw_fflush(fp); fw_fclose(fp); }
     }
 }
@@ -556,14 +559,19 @@ static char ov_stats_buf[72];
 static void play_sfx(const char *wav_path, uint8_t force) {
     if (!G.sfx_on || !g_page_alive) return;
     if (!g_wavs_ready) init_arcade_wavs();
-    if (!force && (G.frame - g_last_sfx_frame) < 4u) return;
+    if (!force && (G.frame - g_last_sfx_frame) < 6u) return;
     g_last_sfx_frame = G.frame;
-    if (g_snd_handle != 0u) {
-        fw_audio_restart(g_snd_handle, wav_path);
-    } else if (!g_snd_opening) {
-        g_snd_opening = 1u;
-        fw_audio_start(wav_path, "Enforced", on_snd_ev);
+    if (g_uv_h == NULL) {
+        void *loop = *(void * volatile *)0x3C4782B0u;
+        if (!loop) return;
+        g_uv_h = uv_pl_open(loop, "Music", on_uv_open_cb, NULL);
+        if (!g_uv_h) return;
+        uv_pl_listen(g_uv_h, on_uv_ev_cb);
+    } else {
+        uv_pl_reset(g_uv_h, NULL, NULL);
     }
+    uv_pl_prep(g_uv_h, wav_path, "", NULL, NULL, NULL);
+    uv_pl_start(g_uv_h, "Music", NULL, NULL);
 }
 
 /* ---- Persistence (/data/native/cb.cfg) ---- */
@@ -1496,18 +1504,14 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, "v26 T");
-                p = fmt_i(p, end, (int32_t)g_uv_try);
-                p = fmt_s(p, end, " O");
-                p = fmt_i(p, end, g_uv_h != NULL ? 1 : 0);
-                p = fmt_s(p, end, " P");
-                p = fmt_i(p, end, g_uv_prep_r);
-                p = fmt_s(p, end, " S");
-                p = fmt_i(p, end, g_uv_st_r);
-                p = fmt_s(p, end, "\nOR");
+                p = fmt_s(p, end, "v27 OR");
                 p = fmt_i(p, end, g_uv_ocb_r);
-                p = fmt_s(p, end, " SR");
-                p = fmt_i(p, end, g_uv_scb_r);
+                p = fmt_s(p, end, " E");
+                p = fmt_i(p, end, g_uv_ev_id);
+                p = fmt_s(p, end, " R");
+                p = fmt_i(p, end, g_uv_ev_r);
+                p = fmt_s(p, end, "\nBEST  ");
+                p = fmt_i(p, end, G.best);
                 lv_set_bg_color(ui_ov_cta, 0x000EB8D4u);
                 lv_set_bg_grad(ui_ov_cta, LV_GRAD_DIR_HOR, 0x0044F5FFu);
                 lv_label_set_text(ui_ov_cta_lbl, "TAP TO PLAY");
@@ -1726,28 +1730,7 @@ static void on_sfx_click(lv_event_t *e) {
     G.sfx_on = !G.sfx_on;
     sync_setting_buttons();
     save_cfg();
-    if (G.sfx_on) {
-        init_arcade_wavs();
-        if (g_uv_h != NULL) {
-            uv_pl_close(g_uv_h, 0, NULL);
-            g_uv_h = NULL;
-        }
-        g_uv_prep_r = 99;
-        g_uv_st_r   = 99;
-        g_uv_ocb_r  = 99;
-        g_uv_scb_r  = 99;
-        g_uv_try++;
-        const char *url = (g_uv_try & 1u)
-            ? "/resource/misc/media/Clank.mp3"
-            : "/data/native/cb_pad.wav";
-        void *loop = *(void * volatile *)0x3C4782B0u;
-        g_uv_h = uv_pl_open(loop, "Music", on_uv_open_cb, NULL);
-        if (g_uv_h != NULL) {
-            g_uv_prep_r = uv_pl_prep(g_uv_h, url, "", NULL, NULL, NULL);
-            g_uv_st_r   = uv_pl_start(g_uv_h, "Music", on_uv_start_cb, NULL);
-        }
-        g_aud_dirty = 1u;
-    }
+    if (G.sfx_on) play_sfx("/data/native/cb_pad.wav", 1u);
 }
 
 static void on_dir_click(lv_event_t *e) {
