@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include "platform/rw6/fw_3.200.085/miwear_system.h"
+#include "cb_test_audio.h"
 #ifdef RW6_HOTLOAD_MODULE
 #include "rw6_hotload.h"
 #endif
@@ -211,8 +212,13 @@ static char *fmt_x(char *p, char *end, uint32_t v) {
 #define WAV_SR      44100u
 #define WAV_MAX_SMP 4000u   /* ~90ms @ 44.1kHz = 8 KB scratch buffer */
 
-static const char SND_TAGS[4][10] = { "Music", "Ring", "Alarm", "Breaker" };
-static uint8_t  g_snd_tag_idx = 0u;
+static const char SND_FMTS[3][6] = { "MP3", "M4A", "WAV" };
+static const char SND_PATHS[3][28] = {
+    "/data/native/cb_test.mp3",
+    "/data/native/cb_test.m4a",
+    "/data/native/cb_pad.wav"
+};
+static uint8_t  g_snd_fmt_idx = 0u;
 
 static int16_t  g_wav_pcm[WAV_MAX_SMP];
 static volatile uint32_t g_snd_handle = 0u;
@@ -323,9 +329,23 @@ static int wav_exists(const char *path) {
     return 1;
 }
 
+static void save_raw_file(const char *path, const uint8_t *buf, uint32_t len) {
+    void *fp = fw_fopen(path, "wb");
+    if (!fp) return;
+    fw_fwrite(buf, 1u, len, fp);
+    fw_fflush(fp);
+    fw_fclose(fp);
+}
+
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
+    if (!wav_exists("/data/native/cb_test.mp3")) {
+        save_raw_file("/data/native/cb_test.mp3", CB_TEST_MP3, (uint32_t)sizeof(CB_TEST_MP3));
+    }
+    if (!wav_exists("/data/native/cb_test.m4a")) {
+        save_raw_file("/data/native/cb_test.m4a", CB_TEST_M4A, (uint32_t)sizeof(CB_TEST_M4A));
+    }
     if (wav_exists("/data/native/cb_44k.ok")) {
         g_wav_ok = 1u;
         return;
@@ -548,7 +568,7 @@ static void play_sfx(const char *wav_path, uint8_t force) {
         fw_audio_restart(g_snd_handle, wav_path);
     } else if (!g_snd_opening) {
         g_snd_opening = 1u;
-        fw_audio_start(wav_path, SND_TAGS[g_snd_tag_idx], on_snd_ev);
+        fw_audio_start(wav_path, "Music", on_snd_ev);
     }
 }
 
@@ -1482,7 +1502,7 @@ static void update_hud_and_overlay(void) {
                 lv_label_set_text(ui_ov_title, "CROWN\nBREAKER");
                 lv_set_text_color(ui_ov_title, 0x0038EEFFu);
                 lv_set_border_color(ui_overlay, 0x002E8AE0u);
-                p = fmt_s(p, end, SND_TAGS[g_snd_tag_idx]);
+                p = fmt_s(p, end, SND_FMTS[g_snd_fmt_idx]);
                 p = fmt_s(p, end, " H");
                 p = fmt_i(p, end, g_snd_handle ? 1 : 0);
                 p = fmt_s(p, end, "\nC");
@@ -1711,15 +1731,15 @@ static void on_sfx_click(lv_event_t *e) {
             g_snd_handle = 0u;
         }
         g_snd_opening = 0u;
-        g_snd_tag_idx = (uint8_t)((g_snd_tag_idx + 1u) & 3u);
         G.sfx_on = 1;
         sync_setting_buttons();
-        play_sfx("/data/native/cb_pad.wav", 1u);
+        play_sfx(SND_PATHS[g_snd_fmt_idx], 1u);
+        g_snd_fmt_idx = (uint8_t)((g_snd_fmt_idx + 1u) % 3u);
     } else {
         G.sfx_on = !G.sfx_on;
         sync_setting_buttons();
         save_cfg();
-        if (G.sfx_on) play_sfx("/data/native/cb_pad.wav", 1u);
+        if (G.sfx_on) play_sfx("/data/native/cb_test.mp3", 1u);
     }
     G.ov_dirty = 1;
     update_hud_and_overlay();
