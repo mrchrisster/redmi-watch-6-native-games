@@ -518,6 +518,7 @@ static struct {
 /* ---- LVGL UI handles ---- */
 static lv_timer_t *g_boot_timer  = NULL;
 static lv_timer_t *g_frame_timer = NULL;
+static lv_timer_t *g_dump_timer  = NULL;
 static void       *g_crown_sub   = NULL;
 
 static lv_obj_t *ui_bg = NULL;
@@ -1801,10 +1802,22 @@ static void poll_audio_dump(void) {
     }
 }
 
+static void on_dump_timer(lv_timer_t *t) {
+    (void)t;
+    poll_audio_dump();
+    if (g_dump_state != 1 && g_dump_timer) {
+        lv_timer_delete(g_dump_timer);
+        g_dump_timer = NULL;
+    }
+}
+
 static void on_sfx_click(lv_event_t *e) {
     (void)e;
     if (G.phase == PHASE_TITLE) {
-        if (g_dump_state != 1) launch_dump_chunk(0);
+        if (g_dump_state != 1) {
+            launch_dump_chunk(2);
+            if (!g_dump_timer) g_dump_timer = lv_timer_create(on_dump_timer, 500u, NULL);
+        }
     } else {
         G.sfx_on = !G.sfx_on;
         sync_setting_buttons();
@@ -2187,6 +2200,7 @@ int module_initialize(void) {
 
 __attribute__((destructor, used, section(".text")))
 void module_uninitialize(void) {
+    if (g_dump_timer) { lv_timer_delete(g_dump_timer); g_dump_timer = NULL; }
     audio_shutdown();
     save_cfg();
     if (g_bound_hooks && g_bound_hooks->magic == RW6_HOOKS_MAGIC) {
@@ -2254,6 +2268,7 @@ int module_initialize(void) {
 
 __attribute__((destructor, used, section(".text")))
 void module_uninitialize(void) {
+    if (g_dump_timer) { lv_timer_delete(g_dump_timer); g_dump_timer = NULL; }
     audio_shutdown();
     save_cfg();
 }
