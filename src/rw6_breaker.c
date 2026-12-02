@@ -221,7 +221,9 @@ typedef int   (*uv_pl_close_t)(void *h, int pending, void *cb);
 #define uv_pl_reset  ((uv_pl_reset_t)(0x2C8AACB9u))
 #define uv_pl_close  ((uv_pl_close_t)(0x2C8AD4C1u))
 
-static void *g_uv_h = NULL;
+static void *g_uv_h[2] = { NULL, NULL };
+static uint8_t g_uv_used[2] = { 0u, 0u };
+static uint8_t g_uv_next = 0u;
 
 static void write_wav_header(uint8_t *hdr, uint32_t num_samples) {
     uint32_t data_sz = num_samples * 2u;
@@ -298,9 +300,10 @@ static void gen_arp_wav(const char *path, const float *notes, int count, uint32_
         ph += (2.0f * PI_F * freq) * (1.0f / (float)WAV_SR);
         if (ph > 2.0f * PI_F) ph -= 2.0f * PI_F;
         float env = (li < 24u) ? ((float)li * (1.0f / 24.0f)) : (1.0f - lt * 0.65f);
-        /* Soft pure sine for subtle inconspicuous chime */
+        /* Warm mellow chime with subtle 2nd harmonic so watch micro-speaker reproduces it clearly */
         float sn = f_sin(ph);
-        int32_t s = (int32_t)(sn * env * amp * 22000.0f);
+        float h2 = f_sin(ph * 2.0f);
+        int32_t s = (int32_t)((sn * 0.80f + h2 * 0.20f) * env * amp * 28000.0f);
         if (s > 32767) s = 32767;
         if (s < -32767) s = -32767;
         g_wav_pcm[i] = (int16_t)s;
@@ -318,26 +321,30 @@ static int wav_exists(const char *path) {
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    if (wav_exists("/data/native/cb_16k_v4.ok")) return;
-    /* Short, small, deep woody "tok" tuned above watch micro-speaker cutoff */
-    gen_sweep_wav("/data/native/cb_brk.wav", 115u, 460.0f, 290.0f, 620.0f, 0.85f);
-    /* Soft, inconspicuous two-note mellow chime on power-up */
+    if (wav_exists("/data/native/cb_16k_v5.ok")) return;
+    /* Short, small, deep woody "tok" tuned for watch micro-speaker */
+    gen_sweep_wav("/data/native/cb_brk.wav", 110u, 480.0f, 280.0f, 720.0f, 0.92f);
+    /* Clear, soft, inconspicuous two-note chime on power-up (G5 -> C6) */
     {
-        static const float pku[2] = { 540.0f, 720.0f };
-        gen_arp_wav("/data/native/cb_pku.wav", pku, 2, 60u, 0.72f);
+        static const float pku[2] = { 784.0f, 1046.5f };
+        gen_arp_wav("/data/native/cb_pku.wav", pku, 2, 75u, 0.95f);
     }
     {
-        void *fp = fw_fopen("/data/native/cb_16k_v4.ok", "wb");
+        void *fp = fw_fopen("/data/native/cb_16k_v5.ok", "wb");
         if (fp) { fw_fwrite("1", 1u, 1u, fp); fw_fflush(fp); fw_fclose(fp); }
     }
 }
 
 static void audio_shutdown(void) {
     g_page_alive = 0u;
-    if (g_uv_h != NULL) {
-        uv_pl_close(g_uv_h, 0, NULL);
-        g_uv_h = NULL;
+    for (int i = 0; i < 2; i++) {
+        if (g_uv_h[i] != NULL) {
+            uv_pl_close(g_uv_h[i], 0, NULL);
+            g_uv_h[i] = NULL;
+        }
+        g_uv_used[i] = 0u;
     }
+    g_uv_next = 0u;
 }
 
 /* ---- Game & VFX state ---- */
@@ -507,18 +514,25 @@ static uint8_t  g_bm_dirty   = 0u;
 static void play_sfx(const char *wav_path, uint8_t force) {
     if (!G.sfx_on || !g_page_alive) return;
     if (!g_wavs_ready) init_arcade_wavs();
-    if (!force && (G.frame - g_last_sfx_frame) < 7u) return;
+    if (!force && (G.frame - g_last_sfx_frame) < 3u) return;
     g_last_sfx_frame = G.frame;
-    if (g_uv_h == NULL) {
+
+    /* Ping-pong across both Music mixer channels (InMusic0 / InMusic1) so rapid brick hits never cut off */
+    uint8_t ch = g_uv_next;
+    g_uv_next ^= 1u;
+
+    if (g_uv_h[ch] == NULL) {
         void *loop = *(void * volatile *)0x3C4782B0u;
         if (!loop) return;
-        g_uv_h = uv_pl_open(loop, "Music", NULL, NULL);
-        if (!g_uv_h) return;
-    } else {
-        uv_pl_reset(g_uv_h, NULL, NULL);
+        g_uv_h[ch] = uv_pl_open(loop, "Music", NULL, NULL);
+        if (!g_uv_h[ch]) return;
+        g_uv_used[ch] = 0u;
+    } else if (g_uv_used[ch]) {
+        uv_pl_reset(g_uv_h[ch], NULL, NULL);
     }
-    uv_pl_prep(g_uv_h, wav_path, "", NULL, NULL, NULL);
-    uv_pl_start(g_uv_h, "Music", NULL, NULL);
+    g_uv_used[ch] = 1u;
+    uv_pl_prep(g_uv_h[ch], wav_path, "", NULL, NULL, NULL);
+    uv_pl_start(g_uv_h[ch], "Music", NULL, NULL);
 }
 
 static void play_micro_buzz(void) {
@@ -576,17 +590,6 @@ static void save_cfg(void) {
 }
 
 /* ---- Neon Arcade Palette ---- */
-static uint32_t brick_deep(uint8_t ch, uint8_t hp) {
-    if (ch == 's') return hp >= 2 ? 0x00525D73u : 0x002B3140u;
-    if (ch == 'c') return 0x00077294u;
-    if (ch == 'm') return 0x008A1364u;
-    if (ch == 'a') return 0x00A66005u;
-    if (ch == 'l') return 0x0026850Eu;
-    if (ch == 'v') return 0x004921A8u;
-    if (ch == 'o') return 0x00A82610u;
-    return 0x00077294u;
-}
-
 static uint32_t brick_bright(uint8_t ch, uint8_t hp) {
     if (ch == 's') return hp >= 2 ? 0x009AA7BEu : 0x00525B70u;
     if (ch == 'c') return 0x0018D8FFu;
