@@ -27,7 +27,7 @@ apps/sunset-reef/sr_host.elf: src/sr_host.c src/rw6_hotload.h src/platform/rw6/f
 	$(LD) $(LDFLAGS) /tmp/sr_host.o -o $@
 	rm -f /tmp/sr_host.o
 
-apps/sunset-reef/sr_game.elf: src/rw6_fishing.c src/rw6_hotload.h src/platform/rw6/fw_3.200.085/miwear_system.h src/rw6.ld
+apps/sunset-reef/sr_game.elf: src/rw6_fishing.c src/sr_splash_data.h src/rw6_hotload.h src/platform/rw6/fw_3.200.085/miwear_system.h src/rw6.ld
 	@mkdir -p apps/sunset-reef
 	$(CC) $(CFLAGS) -DRW6_HOTLOAD_MODULE -c src/rw6_fishing.c -o /tmp/sr_game.o
 	$(LD) $(LDFLAGS) /tmp/sr_game.o -o $@

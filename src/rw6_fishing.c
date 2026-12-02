@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 #include "platform/rw6/fw_3.200.085/miwear_system.h"
+#include "sr_splash_data.h"
 #ifdef RW6_HOTLOAD_MODULE
 #include "rw6_hotload.h"
 #endif
@@ -33,14 +34,15 @@
 #define CFG_MAGIC_SR    0x53520001u
 
 /* Game states */
-#define ST_ATTRACT      0
-#define ST_SAIL         1
-#define ST_CAST         2
-#define ST_WAIT         3
-#define ST_BITE         4
-#define ST_FIGHT        5
-#define ST_CATCH        6
-#define ST_ESCAPE       7
+#define ST_SPLASH       0
+#define ST_ATTRACT      1
+#define ST_SAIL         2
+#define ST_CAST         3
+#define ST_WAIT         4
+#define ST_BITE         5
+#define ST_FIGHT        6
+#define ST_CATCH        7
+#define ST_ESCAPE       8
 
 /* Direct media_uv_player_* & policy volume bindings */
 typedef void *(*uv_pl_open_t)(void *loop, const char *stream, void (*cb)(void *, int), void *cookie);
@@ -1058,8 +1060,65 @@ static void draw_boat_and_angler(int bx, int by, uint8_t dir, float rod_bend, fl
     *tip_y = (int)ry;
 }
 
+/* Decode 216x257 128-color RGB565 RLE splash screen + live 16-bit pixel-art sparkle overlays */
+static void render_splash(void) {
+    uint32_t out = 0u;
+    const uint32_t max_px = (uint32_t)(FB_W * FB_H);
+    uint32_t i = 0u;
+    while (i < SR_SPLASH_RLE_LEN && out < max_px) {
+        uint8_t b = SR_SPLASH_RLE[i++];
+        if (b >= 128u) {
+            uint32_t run = (uint32_t)(b - 128u) + 2u;
+            uint16_t col = SR_SPLASH_PAL[SR_SPLASH_RLE[i++] & 127u];
+            if (out + run > max_px) run = max_px - out;
+            while (run--) g_fb[out++] = col;
+        } else {
+            g_fb[out++] = SR_SPLASH_PAL[b];
+        }
+    }
+
+    uint32_t fr = G.frame;
+
+    /* Live animated seagulls gliding across the sunset sky */
+    for (int g = 0; g < 2; g++) {
+        int gx = (int)G.gulls[g].x;
+        int gy = 54 + g * 12;
+        int wing = ((fr + G.gulls[g].phase) >> 4) & 1u ? -2 : 1;
+        uint16_t gc = rgb565(46, 20, 56);
+        px(gx, gy, gc);
+        px(gx - 2, gy + wing, gc); px(gx - 1, gy + (wing >> 1), gc);
+        px(gx + 2, gy + wing, gc); px(gx + 1, gy + (wing >> 1), gc);
+    }
+
+    /* Animated golden water-glint sparkles & marlin shimmer */
+    static const int16_t SPARK_X[8] = { 108, 122, 94, 146, 134, 30, 152, 86 };
+    static const int16_t SPARK_Y[8] = { 104, 112, 118, 152, 166, 140, 184, 178 };
+    for (int k = 0; k < 8; k++) {
+        uint32_t ph = (fr + (uint32_t)k * 9u) & 31u;
+        if (ph < 10u) {
+            int sx = SPARK_X[k], sy = SPARK_Y[k];
+            uint16_t sc = (ph < 5u) ? rgb565(255, 255, 224) : rgb565(255, 220, 110);
+            px(sx, sy, sc);
+            if (ph < 6u) {
+                px_a(sx - 1, sy, sc, 10u); px_a(sx + 1, sy, sc, 10u);
+                px_a(sx, sy - 1, sc, 10u); px_a(sx, sy + 1, sc, 10u);
+            }
+        }
+    }
+
+    /* Pulsing 16-bit prompt nestled cleanly in the dark cobalt reef space at bottom */
+    if (((fr >> 4) & 1u) == 0u) {
+        draw_box_frame(34, 228, FB_W - 68, 19, rgb565(8, 18, 40), rgb565(255, 212, 76), rgb565(255, 248, 190));
+        draw_text_cx(FB_W / 2, 234, "CLICK CROWN TO PLAY", rgb565(255, 246, 168), rgb565(12, 18, 36), 1);
+    }
+}
+
 /* Render the full 16-bit Sega CD / Dave the Diver scene into g_fb[216*257] */
 static void render_scene(void) {
+    if (G.state == ST_SPLASH) {
+        render_splash();
+        return;
+    }
     int cam_i = (int)G.cam_x;
     uint32_t fr = G.frame;
 
@@ -1544,7 +1603,14 @@ static void step_game(float dt) {
     G.time_s += dt * (1.0f / 60.0f);
     step_world_ambient(dt);
 
-    if (G.state == ST_ATTRACT) {
+    if (G.state == ST_SPLASH) {
+        G.demo_t += dt * (1.0f / 60.0f);
+        if (G.demo_t >= 7.0f) {
+            G.demo_t = 0.0f;
+            G.demo_step = 0u;
+            G.state = ST_ATTRACT;
+        }
+    } else if (G.state == ST_ATTRACT) {
         /* Autonomous live tutorial demo! */
         G.demo_t += dt * (1.0f / 60.0f);
         if (G.demo_t < 4.5f) {
@@ -1568,6 +1634,7 @@ static void step_game(float dt) {
             G.rod_bend = 0.72f + f_sin(G.time_s * 12.0f) * 0.18f;
         } else {
             G.demo_t = 0.0f;
+            G.state = ST_SPLASH; /* Cycle back to full pixel-art splash! */
         }
     } else if (G.state == ST_SAIL) {
         G.boat_x = f_clamp(G.boat_x + G.boat_vx * dt, 48.0f, WORLD_W - 48.0f);
@@ -1713,7 +1780,7 @@ static void on_crown_msg(const miwear_msg_t *msg) {
 }
 
 static void handle_action_click(void) {
-    if (G.state == ST_ATTRACT) {
+    if (G.state == ST_SPLASH || G.state == ST_ATTRACT) {
         generate_roguelike_world();
         G.state = ST_SAIL;
         bgm_play(1u);
@@ -1791,7 +1858,7 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
 
     load_cfg();
     generate_roguelike_world();
-    G.state = ST_ATTRACT;
+    G.state = ST_SPLASH;
     G.demo_t = 0.0f;
     G.demo_step = 0u;
     G.hooked_idx = -1;
