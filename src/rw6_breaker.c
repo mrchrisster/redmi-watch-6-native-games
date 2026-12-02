@@ -1985,9 +1985,53 @@ static lv_obj_t *make_rect(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, in
     return o;
 }
 
+static int page_on_keyevent(void *page, void *ev) {
+    (void)page;
+    if (!ev) return 0;
+    const uint32_t *key_ptr = *(const uint32_t * const *)((const uint8_t *)ev + 12);
+    if (!key_ptr) return 0;
+    uint32_t key = *key_ptr;
+
+    /* Crown push button = dedicated game button (start / launch / pause / resume / next) */
+    if (key == RW6_KEY_CROWN_SHORT) {
+        if (G.phase == PHASE_TITLE || G.phase == PHASE_OVER) {
+            G.dbg_open = 0u;
+            sync_setting_buttons();
+            start_game();
+            bgm_sync();
+        } else if (G.phase == PHASE_SERVE) {
+            launch_ball();
+        } else if (G.phase == PHASE_PLAY) {
+            G.prev_phase = G.phase;
+            G.phase = PHASE_PAUSE;
+        } else if (G.phase == PHASE_PAUSE) {
+            G.dbg_open = 0u;
+            sync_setting_buttons();
+            G.phase = G.prev_phase;
+            bgm_sync();
+        } else if (G.phase == PHASE_CLEAR) {
+            next_level();
+            bgm_sync();
+        }
+        G.ov_dirty = 1;
+        update_hud_and_overlay();
+        render_frame();
+        return 1;
+    }
+
+    /* Power / lower side button = clean quit back to watchface */
+    if (key == RW6_KEY_POWER_SHORT) {
+        fw_go_home(0);
+        return 1;
+    }
+
+    return 0;
+}
+
 static int page_on_create(void *page, lv_obj_t *root, void *data) {
-    (void)page; (void)data;
+    (void)data;
     syslog(LOG_WARN, "[rw6_breaker] v5 page_on_create\n");
+    if (page) ((miwear_page_t *)page)->on_keyevent = (void *)page_on_keyevent;
 
     g_page_alive = 1u;
     load_cfg();
@@ -2294,8 +2338,9 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
 }
 
 static int page_on_destroy(void *page, lv_obj_t *root, void *data) {
-    (void)page; (void)root; (void)data;
+    (void)root; (void)data;
     syslog(LOG_WARN, "[rw6_breaker] v5 page_on_destroy\n");
+    if (page) ((miwear_page_t *)page)->on_keyevent = NULL;
     if (g_frame_timer) { lv_timer_delete(g_frame_timer); g_frame_timer = NULL; }
     if (g_crown_sub)   { msg_unsubscribe(g_crown_sub);   g_crown_sub = NULL; }
     audio_shutdown();

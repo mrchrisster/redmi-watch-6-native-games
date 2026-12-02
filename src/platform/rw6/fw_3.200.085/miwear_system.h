@@ -314,6 +314,16 @@ typedef int      (*fw_rename_t)(const char *oldpath, const char *newpath);
 #define fw_remove  ((fw_remove_t)(0x0C4EDCACu | 1u))
 #define fw_rename  ((fw_rename_t)(0x0C8AD320u | 1u))
 
+/* ---- Hardware Key Events (miwear_page_t.on_keyevent) & Go Home ---- */
+#define RW6_KEY_CROWN_SHORT    0x01000003u
+#define RW6_KEY_CROWN_DOUBLE   0x01000005u
+#define RW6_KEY_CROWN_LONG     0x01000007u
+#define RW6_KEY_POWER_SHORT    0x02000003u
+#define RW6_KEY_POWER_LONG     0x02000007u
+
+typedef void (*fw_go_home_t)(int anim);
+#define fw_go_home ((fw_go_home_t)(0x1C131761u))
+
 /* ---- Verified Non-Blocking Audio Player & Haptics (from settings/metronome @ 0x2C866364..0x2C866554) ---- */
 typedef void (*fw_audio_cb_t)(void *event);
 typedef void (*fw_audio_start_t)(const char *path, const char *tag, fw_audio_cb_t cb);
