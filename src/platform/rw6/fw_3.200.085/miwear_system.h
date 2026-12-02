@@ -100,6 +100,32 @@ typedef void (*lv_label_set_text_static_t)(lv_obj_t *obj, const char *text);
 typedef lv_timer_t *(*lv_timer_create_t)(lv_timer_cb_t cb, uint32_t period_ms, void *user_data);
 typedef void (*lv_timer_delete_t)(lv_timer_t *timer);
 typedef uint32_t (*lv_tick_get_t)(void);
+typedef lv_obj_t *(*lv_image_create_t)(lv_obj_t *parent, void *data);
+typedef void (*lv_image_set_src_t)(lv_obj_t *obj, const void *src);
+typedef void (*lv_image_set_scale_t)(lv_obj_t *obj, uint32_t zoom);
+typedef void (*lv_image_set_antialias_t)(lv_obj_t *obj, uint8_t antialias);
+
+/* LVGL 9.x image descriptor (verified against lv_image_set_src @ 0x2C7A65E0) */
+#define LV_IMAGE_HEADER_MAGIC      0x19u
+#define LV_COLOR_FORMAT_RGB565     0x12u
+
+typedef struct {
+    uint32_t magic : 8;
+    uint32_t cf : 8;
+    uint32_t flags : 16;
+    uint32_t w : 16;
+    uint32_t h : 16;
+    uint32_t stride : 16;
+    uint32_t reserved_2 : 16;
+} lv_image_header_t;
+
+typedef struct {
+    lv_image_header_t header;
+    uint32_t          data_size;
+    const uint8_t    *data;
+    const void       *reserved;
+    const void       *reserved_2;
+} lv_image_dsc_t;
 
 #define lv_obj_create               ((lv_obj_create_t)(0x00387B7Du))
 #define lv_label_create             ((lv_label_create_t)(0x0C7A75D5u))
@@ -120,6 +146,10 @@ typedef uint32_t (*lv_tick_get_t)(void);
 #define lv_timer_create             ((lv_timer_create_t)(0x0C75F228u | 1u))
 #define lv_timer_delete             ((lv_timer_delete_t)(0x0C75F2BCu | 1u))
 #define lv_tick_get                 ((lv_tick_get_t)(0x2C79E190u | 1u))
+#define lv_image_create             ((lv_image_create_t)(0x2C7A6250u | 1u))
+#define lv_image_set_src            ((lv_image_set_src_t)(0x2C7A65E0u | 1u))
+#define lv_image_set_scale          ((lv_image_set_scale_t)(0x2C7A6E70u | 1u))
+#define lv_image_set_antialias      ((lv_image_set_antialias_t)(0x2C7A6EF0u | 1u))
 
 /* Convenience inline helpers */
 static inline void lv_set_bg_color(lv_obj_t *o, uint32_t rgb) {
