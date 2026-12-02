@@ -79,9 +79,8 @@
 #define PHASE_OVER      4
 #define PHASE_PAUSE     5
 
-#define SENS_CNT        8
-#define SENS_DEFAULT    3   /* 0.50 */
-#define CFG_MAGIC_V4    0xCB040004u
+#define CROWN_SENS      0.50f
+#define CFG_MAGIC_V5    0xCB050005u
 
 #define PK_WIDE         0
 #define PK_MULTI        1
@@ -125,14 +124,6 @@ static const uint8_t PICKUP_BAG[10] = {
     PK_MULTI, PK_MULTI, PK_MULTI,
     PK_SLOW, PK_SLOW, PK_SLOW,
     PK_LIFE
-};
-
-static const float SENS_TABLE[SENS_CNT] = {
-    0.15f, 0.25f, 0.35f, 0.50f, 0.65f, 0.85f, 1.10f, 1.50f
-};
-static const char SENS_LABELS[SENS_CNT][12] = {
-    "SENS 0.15", "SENS 0.25", "SENS 0.35", "SENS 0.50",
-    "SENS 0.65", "SENS 0.85", "SENS 1.10", "SENS 1.50"
 };
 
 /* ---- Zero-libm fast FPU math ---- */
@@ -212,18 +203,21 @@ static uint32_t g_last_vib_frame = 0u;
 /* Direct media_uv_player_* bindings (verified from XIP veneers -> PSRAM) */
 typedef void *(*uv_pl_open_t)(void *loop, const char *stream, void (*cb)(void *, int), void *cookie);
 typedef int   (*uv_pl_prep_t)(void *h, const char *url, const char *opt, void *cb, void *a4, void *cookie);
+typedef int   (*uv_pl_loop_t)(void *h, int loop, void *cb, void *cookie);
 typedef int   (*uv_pl_start_t)(void *h, const char *stream, void (*cb)(void *, int), void *cookie);
 typedef int   (*uv_pl_reset_t)(void *h, void *cb, void *cookie);
 typedef int   (*uv_pl_close_t)(void *h, int pending, void *cb);
 #define uv_pl_open   ((uv_pl_open_t)(0x1C03C1A1u))
 #define uv_pl_prep   ((uv_pl_prep_t)(0x1C03C361u))
+#define uv_pl_loop   ((uv_pl_loop_t)(0x2C8AC8A9u))
 #define uv_pl_start  ((uv_pl_start_t)(0x1C03C521u))
 #define uv_pl_reset  ((uv_pl_reset_t)(0x2C8AACB9u))
 #define uv_pl_close  ((uv_pl_close_t)(0x2C8AD4C1u))
 
-static void *g_uv_h[2] = { NULL, NULL };
-static uint8_t g_uv_used[2] = { 0u, 0u };
-static uint8_t g_uv_next = 0u;
+/* Dedicated InMusic0 (looping BGM) + InMusic1 (SFX) hardware mixer channels */
+static void   *g_bgm_h    = NULL;
+static void   *g_sfx_h    = NULL;
+static uint8_t g_sfx_used = 0u;
 
 static void write_wav_header(uint8_t *hdr, uint32_t num_samples) {
     uint32_t data_sz = num_samples * 2u;
@@ -318,10 +312,76 @@ static int wav_exists(const char *path) {
     return 1;
 }
 
+/* Stream a seamless 6.4s (32-step @ 200ms) retro arcade synthwave loop directly to flash */
+static void gen_bgm_wav(const char *path) {
+    /* 4-bar Am -> F -> C -> G progression, 8 steps per bar (32 steps total) */
+    static const float BASS_HZ[4] = { 220.00f, 174.61f, 261.63f, 196.00f };
+    static const float LEAD_HZ[32] = {
+        /* Bar 1: Am */ 440.00f, 523.25f, 659.25f, 523.25f, 880.00f, 783.99f, 659.25f, 523.25f,
+        /* Bar 2: F  */ 349.23f, 440.00f, 523.25f, 659.25f, 698.46f, 659.25f, 523.25f, 440.00f,
+        /* Bar 3: C  */ 523.25f, 659.25f, 783.99f, 659.25f, 1046.50f, 880.00f, 783.99f, 659.25f,
+        /* Bar 4: G  */ 392.00f, 493.88f, 587.33f, 783.99f, 659.25f, 587.33f, 493.88f, 523.25f
+    };
+
+    const uint32_t step_smp = (200u * WAV_SR) / 1000u; /* 3200 samples per step */
+    const uint32_t total_smp = step_smp * 32u;         /* 102400 samples = 6.4s */
+
+    void *fp = fw_fopen(path, "wb");
+    if (!fp) return;
+
+    uint8_t hdr[44];
+    write_wav_header(hdr, total_smp);
+    fw_fwrite(hdr, 1u, 44u, fp);
+
+    float ph_b1 = 0.0f, ph_b2 = 0.0f, ph_l = 0.0f;
+    const float inv_sr = 1.0f / (float)WAV_SR;
+    const float inv_step = 1.0f / (float)step_smp;
+
+    for (uint32_t st = 0; st < 32u; st++) {
+        float bf = BASS_HZ[st >> 3];
+        float lf = LEAD_HZ[st];
+        float db1 = 2.0f * PI_F * bf * inv_sr;
+        float db2 = 2.0f * PI_F * (bf * 2.0f) * inv_sr;
+        float dl  = 2.0f * PI_F * lf * inv_sr;
+        uint32_t bass_pulse = (st & 1u) == 0u ? 1u : 0u;
+
+        for (uint32_t i = 0; i < step_smp; i++) {
+            float t = (float)i * inv_step;
+            ph_b1 += db1; if (ph_b1 > 2.0f * PI_F) ph_b1 -= 2.0f * PI_F;
+            ph_b2 += db2; if (ph_b2 > 2.0f * PI_F) ph_b2 -= 2.0f * PI_F;
+            ph_l  += dl;  if (ph_l  > 2.0f * PI_F) ph_l  -= 2.0f * PI_F;
+
+            /* Soft attack/release envelopes for click-free steps */
+            float env_l = (i < 64u) ? ((float)i * (1.0f / 64.0f)) : (1.0f - t * 0.72f);
+            float env_b = bass_pulse
+                ? ((i < 48u) ? ((float)i * (1.0f / 48.0f)) : (1.0f - t * 0.55f))
+                : (0.45f * (1.0f - t * 0.50f));
+
+            /* Warm bass (fundamental + octave so watch micro-speaker carries it) */
+            float bass = (f_sin(ph_b1) * 0.45f + f_sin(ph_b2) * 0.55f) * env_b;
+
+            /* Soft retro chiptune lead (gentle sine + soft square tint) */
+            float ls = f_sin(ph_l);
+            float lq = ls >= 0.0f ? 0.22f : -0.22f;
+            float lead = (ls * 0.78f + lq) * env_l;
+
+            /* Balanced background level so SFX always cut through clearly */
+            int32_t s = (int32_t)((bass * 0.42f + lead * 0.58f) * 8600.0f);
+            if (s > 32767) s = 32767;
+            if (s < -32767) s = -32767;
+            g_wav_pcm[i] = (int16_t)s;
+        }
+        fw_fwrite(g_wav_pcm, 2u, step_smp, fp);
+    }
+
+    fw_fflush(fp);
+    fw_fclose(fp);
+}
+
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    if (wav_exists("/data/native/cb_16k_v5.ok")) return;
+    if (wav_exists("/data/native/cb_16k_v6.ok")) return;
     /* Short, small, deep woody "tok" tuned for watch micro-speaker */
     gen_sweep_wav("/data/native/cb_brk.wav", 110u, 480.0f, 280.0f, 720.0f, 0.92f);
     /* Clear, soft, inconspicuous two-note chime on power-up (G5 -> C6) */
@@ -329,22 +389,29 @@ static void init_arcade_wavs(void) {
         static const float pku[2] = { 784.0f, 1046.5f };
         gen_arp_wav("/data/native/cb_pku.wav", pku, 2, 75u, 0.95f);
     }
+    /* Seamless 6.4s chill retro arcade background loop */
+    gen_bgm_wav("/data/native/cb_bgm.wav");
     {
-        void *fp = fw_fopen("/data/native/cb_16k_v5.ok", "wb");
+        void *fp = fw_fopen("/data/native/cb_16k_v6.ok", "wb");
         if (fp) { fw_fwrite("1", 1u, 1u, fp); fw_fflush(fp); fw_fclose(fp); }
+    }
+}
+
+static void bgm_stop(void) {
+    if (g_bgm_h != NULL) {
+        uv_pl_close(g_bgm_h, 0, NULL);
+        g_bgm_h = NULL;
     }
 }
 
 static void audio_shutdown(void) {
     g_page_alive = 0u;
-    for (int i = 0; i < 2; i++) {
-        if (g_uv_h[i] != NULL) {
-            uv_pl_close(g_uv_h[i], 0, NULL);
-            g_uv_h[i] = NULL;
-        }
-        g_uv_used[i] = 0u;
+    bgm_stop();
+    if (g_sfx_h != NULL) {
+        uv_pl_close(g_sfx_h, 0, NULL);
+        g_sfx_h = NULL;
     }
-    g_uv_next = 0u;
+    g_sfx_used = 0u;
 }
 
 /* ---- Game & VFX state ---- */
@@ -411,10 +478,9 @@ static struct {
     uint32_t frame;
 
     /* Persisted settings */
-    int32_t  sens_idx;
-    int32_t  dir_sign;
     int32_t  fx_on;
     int32_t  sfx_on;
+    int32_t  bgm_on;
 
     /* Juice timers */
     uint8_t  shake;
@@ -485,54 +551,54 @@ static lv_obj_t *ui_ov_title = NULL;
 static lv_obj_t *ui_ov_stats = NULL;
 static lv_obj_t *ui_ov_cta = NULL;
 static lv_obj_t *ui_ov_cta_lbl = NULL;
-static lv_obj_t *ui_btn_sens_dn = NULL;
-static lv_obj_t *ui_btn_sens = NULL;
-static lv_obj_t *ui_btn_sens_up = NULL;
-static lv_obj_t *ui_lbl_sens = NULL;
+static lv_obj_t *ui_btn_bgm = NULL;
+static lv_obj_t *ui_lbl_bgm = NULL;
 static lv_obj_t *ui_btn_fx = NULL;
 static lv_obj_t *ui_lbl_fx = NULL;
 static lv_obj_t *ui_btn_sfx = NULL;
 static lv_obj_t *ui_lbl_sfx = NULL;
-static lv_obj_t *ui_btn_dir = NULL;
-static lv_obj_t *ui_lbl_dir = NULL;
 
-static char hud_l_buf[48];
+static char hud_l_buf[36];
 static char hud_fx_buf[24];
 static char ov_stats_buf[72];
 
-/* Live 1 Hz frame-rate benchmark (zero overhead per frame) */
-static uint32_t g_bm_win_ms  = 0u;
-static uint32_t g_bm_last_ms = 0u;
-static uint32_t g_bm_frames  = 0u;
-static uint32_t g_bm_max_dt  = 0u;
-static uint32_t g_bm_max_cpu = 0u;
-static int32_t  g_bm_fps     = 0;
-static int32_t  g_bm_dt_disp = 0;
-static int32_t  g_bm_cpu_disp = 0;
-static uint8_t  g_bm_dirty   = 0u;
+static uint32_t g_last_tick_ms = 0u;
+
+static void bgm_sync(void) {
+    if (!g_page_alive) return;
+    if (!G.bgm_on) {
+        bgm_stop();
+        return;
+    }
+    if (g_bgm_h != NULL) return;
+    if (!g_wavs_ready) init_arcade_wavs();
+    void *loop = *(void * volatile *)0x3C4782B0u;
+    if (!loop) return;
+    g_bgm_h = uv_pl_open(loop, "Music", NULL, NULL);
+    if (!g_bgm_h) return;
+    uv_pl_prep(g_bgm_h, "/data/native/cb_bgm.wav", "", NULL, NULL, NULL);
+    uv_pl_loop(g_bgm_h, -1, NULL, NULL);
+    uv_pl_start(g_bgm_h, "Music", NULL, NULL);
+}
 
 static void play_sfx(const char *wav_path, uint8_t force) {
     if (!G.sfx_on || !g_page_alive) return;
     if (!g_wavs_ready) init_arcade_wavs();
-    if (!force && (G.frame - g_last_sfx_frame) < 3u) return;
+    if (!force && (G.frame - g_last_sfx_frame) < 4u) return;
     g_last_sfx_frame = G.frame;
 
-    /* Ping-pong across both Music mixer channels (InMusic0 / InMusic1) so rapid brick hits never cut off */
-    uint8_t ch = g_uv_next;
-    g_uv_next ^= 1u;
-
-    if (g_uv_h[ch] == NULL) {
+    if (g_sfx_h == NULL) {
         void *loop = *(void * volatile *)0x3C4782B0u;
         if (!loop) return;
-        g_uv_h[ch] = uv_pl_open(loop, "Music", NULL, NULL);
-        if (!g_uv_h[ch]) return;
-        g_uv_used[ch] = 0u;
-    } else if (g_uv_used[ch]) {
-        uv_pl_reset(g_uv_h[ch], NULL, NULL);
+        g_sfx_h = uv_pl_open(loop, "Music", NULL, NULL);
+        if (!g_sfx_h) return;
+        g_sfx_used = 0u;
+    } else if (g_sfx_used) {
+        uv_pl_reset(g_sfx_h, NULL, NULL);
     }
-    g_uv_used[ch] = 1u;
-    uv_pl_prep(g_uv_h[ch], wav_path, "", NULL, NULL, NULL);
-    uv_pl_start(g_uv_h[ch], "Music", NULL, NULL);
+    g_sfx_used = 1u;
+    uv_pl_prep(g_sfx_h, wav_path, "", NULL, NULL, NULL);
+    uv_pl_start(g_sfx_h, "Music", NULL, NULL);
 }
 
 static void play_micro_buzz(void) {
@@ -544,47 +610,41 @@ static void play_micro_buzz(void) {
 
 /* ---- Persistence (/data/native/cb.cfg) ---- */
 static void load_cfg(void) {
-    G.sens_idx = SENS_DEFAULT; /* 0.50 */
-    G.dir_sign = 1;
-    G.best     = 0;
-    G.fx_on    = 1;
-    G.sfx_on   = 1;
+    G.best   = 0;
+    G.fx_on  = 1;
+    G.sfx_on = 1;
+    G.bgm_on = 1;
 
     void *fp = fw_fopen("/data/native/cb.cfg", "rb");
     if (!fp) return;
     uint32_t raw[6];
     uint32_t n = fw_fread(raw, 4u, 6u, fp);
     fw_fclose(fp);
-    if (n == 6u && raw[0] == CFG_MAGIC_V4) {
-        int32_t si = (int32_t)raw[1];
-        int32_t ds = (int32_t)raw[2];
+    if (n >= 5u && raw[0] == CFG_MAGIC_V5) {
+        int32_t bs = (int32_t)raw[1];
+        if (bs >= 0 && bs < 9999999) G.best = bs;
+        G.fx_on  = raw[2] ? 1 : 0;
+        G.sfx_on = raw[3] ? 1 : 0;
+        G.bgm_on = raw[4] ? 1 : 0;
+    } else if (n >= 6u && raw[0] == 0xCB040004u) {
         int32_t bs = (int32_t)raw[3];
-        if (si >= 0 && si < SENS_CNT) G.sens_idx = si;
-        if (ds == 1 || ds == -1)      G.dir_sign = ds;
-        if (bs >= 0 && bs < 9999999)  G.best     = bs;
+        if (bs >= 0 && bs < 9999999) G.best = bs;
         G.fx_on  = raw[4] ? 1 : 0;
         G.sfx_on = raw[5] ? 1 : 0;
-    } else if (n >= 3u) {
-        /* Upgrade from v3 config: preserve dir & best, adopt new 0.50 default sens */
-        int32_t ds = (int32_t)raw[1];
-        int32_t bs = (int32_t)raw[2];
-        if (ds == 1 || ds == -1)     G.dir_sign = ds;
-        if (bs >= 0 && bs < 9999999) G.best     = bs;
     }
 }
 
 static void save_cfg(void) {
     void *fp = fw_fopen("/data/native/cb.cfg", "wb");
     if (!fp) return;
-    uint32_t raw[6] = {
-        CFG_MAGIC_V4,
-        (uint32_t)G.sens_idx,
-        (uint32_t)G.dir_sign,
+    uint32_t raw[5] = {
+        CFG_MAGIC_V5,
         (uint32_t)G.best,
         (uint32_t)G.fx_on,
-        (uint32_t)G.sfx_on
+        (uint32_t)G.sfx_on,
+        (uint32_t)G.bgm_on
     };
-    fw_fwrite(raw, 4u, 6u, fp);
+    fw_fwrite(raw, 4u, 5u, fp);
     fw_fflush(fp);
     fw_fclose(fp);
 }
@@ -1362,27 +1422,17 @@ static void update_vfx_ui(void) {
 }
 
 static void update_hud_and_overlay(void) {
-    /* Left HUD: ONLY re-render when level, score, flash, or 1 Hz benchmark changes! */
+    /* Left HUD: ONLY re-render when level, score, or flash state actually changes! */
     int32_t sf = G.score_flash > 0 ? 1 : 0;
-    if (ui_hud_l && (G.level != G.c_hud_lvl || G.score != G.c_hud_score || sf != G.c_hud_sflash || g_bm_dirty)) {
+    if (ui_hud_l && (G.level != G.c_hud_lvl || G.score != G.c_hud_score || sf != G.c_hud_sflash)) {
         G.c_hud_lvl = G.level;
         G.c_hud_score = G.score;
         G.c_hud_sflash = sf;
-        g_bm_dirty = 0u;
         char *p = hud_l_buf, *end = hud_l_buf + sizeof(hud_l_buf) - 1;
         p = fmt_s(p, end, "L");
         p = fmt_i(p, end, G.level + 1);
-        p = fmt_s(p, end, " ");
+        p = fmt_s(p, end, "  ");
         p = fmt_i(p, end, G.score);
-        if (g_bm_fps > 0) {
-            p = fmt_s(p, end, " ");
-            p = fmt_i(p, end, g_bm_fps);
-            p = fmt_s(p, end, "f/");
-            p = fmt_i(p, end, g_bm_dt_disp);
-            p = fmt_s(p, end, "m/");
-            p = fmt_i(p, end, g_bm_cpu_disp);
-            p = fmt_s(p, end, "c");
-        }
         *p = '\0';
         lv_label_set_text(ui_hud_l, hud_l_buf);
         lv_set_text_color(ui_hud_l, sf ? 0x00FFD54Fu : 0x00F0F8FFu);
@@ -1608,8 +1658,7 @@ static void on_crown_msg(const miwear_msg_t *msg) {
     if (!msg || !msg->payload) return;
     const rw6_crown_payload_t *cp = (const rw6_crown_payload_t *)msg->payload;
     if (cp->type == CROWN_EVT_BEGIN || cp->type == CROWN_EVT_MOVE) {
-        float gain = SENS_TABLE[G.sens_idx] * (float)G.dir_sign;
-        float dy = (float)cp->delta * gain;
+        float dy = (float)cp->delta * CROWN_SENS;
         G.paddle_y = f_clamp(G.paddle_y + dy, PADDLE_MIN_Y, PADDLE_MAX_Y);
         if (G.phase == PHASE_SERVE) {
             stick_ball();
@@ -1623,17 +1672,20 @@ static void on_crown_msg(const miwear_msg_t *msg) {
 
 /* ---- Touch handlers ---- */
 static void sync_setting_buttons(void) {
-    if (ui_lbl_sens) lv_label_set_text(ui_lbl_sens, SENS_LABELS[G.sens_idx]);
-    if (ui_lbl_dir)  lv_label_set_text(ui_lbl_dir, G.dir_sign > 0 ? "DIR: NORM" : "DIR: INV");
-    if (ui_lbl_fx)   lv_label_set_text(ui_lbl_fx, G.fx_on ? "FX: ON" : "FX: OFF");
-    if (ui_btn_fx) {
-        lv_set_bg_color(ui_btn_fx, G.fx_on ? 0x00135C40u : 0x002B2B3Du);
-        lv_set_border_color(ui_btn_fx, G.fx_on ? 0x004ADE80u : 0x006B7280u);
+    if (ui_lbl_bgm)  lv_label_set_text(ui_lbl_bgm, G.bgm_on ? "MUSIC: ON" : "MUSIC: OFF");
+    if (ui_btn_bgm) {
+        lv_set_bg_color(ui_btn_bgm, G.bgm_on ? 0x00332366u : 0x002B2B3Du);
+        lv_set_border_color(ui_btn_bgm, G.bgm_on ? 0x00A78BFAu : 0x006B7280u);
     }
     if (ui_lbl_sfx)  lv_label_set_text(ui_lbl_sfx, G.sfx_on ? "SFX: ON" : "SFX: OFF");
     if (ui_btn_sfx) {
         lv_set_bg_color(ui_btn_sfx, G.sfx_on ? 0x005C410Eu : 0x002B2B3Du);
         lv_set_border_color(ui_btn_sfx, G.sfx_on ? 0x00FFD54Fu : 0x006B7280u);
+    }
+    if (ui_lbl_fx)   lv_label_set_text(ui_lbl_fx, G.fx_on ? "FX: ON" : "FX: OFF");
+    if (ui_btn_fx) {
+        lv_set_bg_color(ui_btn_fx, G.fx_on ? 0x00135C40u : 0x002B2B3Du);
+        lv_set_border_color(ui_btn_fx, G.fx_on ? 0x004ADE80u : 0x006B7280u);
     }
 }
 
@@ -1641,10 +1693,13 @@ static void on_screen_click(lv_event_t *e) {
     (void)e;
     if (G.phase == PHASE_TITLE || G.phase == PHASE_OVER) {
         start_game();
+        bgm_sync();
     } else if (G.phase == PHASE_PAUSE) {
         G.phase = G.prev_phase;
+        bgm_sync();
     } else if (G.phase == PHASE_CLEAR) {
         next_level();
+        bgm_sync();
     } else if (G.phase == PHASE_SERVE) {
         launch_ball();
     }
@@ -1664,25 +1719,12 @@ static void on_pause_click(lv_event_t *e) {
     }
 }
 
-static void on_sens_dn_click(lv_event_t *e) {
+static void on_bgm_click(lv_event_t *e) {
     (void)e;
-    if (G.sens_idx > 0) G.sens_idx--;
+    G.bgm_on = !G.bgm_on;
     sync_setting_buttons();
     save_cfg();
-}
-
-static void on_sens_up_click(lv_event_t *e) {
-    (void)e;
-    if (G.sens_idx < SENS_CNT - 1) G.sens_idx++;
-    sync_setting_buttons();
-    save_cfg();
-}
-
-static void on_sens_click(lv_event_t *e) {
-    (void)e;
-    G.sens_idx = (G.sens_idx + 1) % SENS_CNT;
-    sync_setting_buttons();
-    save_cfg();
+    bgm_sync();
 }
 
 static void on_fx_click(lv_event_t *e) {
@@ -1704,43 +1746,18 @@ static void on_sfx_click(lv_event_t *e) {
     if (G.sfx_on) play_sfx("/data/native/cb_brk.wav", 1u);
 }
 
-static void on_dir_click(lv_event_t *e) {
-    (void)e;
-    G.dir_sign = -G.dir_sign;
-    sync_setting_buttons();
-    save_cfg();
-}
-
 static void on_frame_timer(lv_timer_t *t) {
     (void)t;
     uint32_t t0 = lv_tick_get();
     uint32_t dt_ms = 16u;
-    if (g_bm_last_ms != 0u) {
-        dt_ms = t0 - g_bm_last_ms;
-        if (dt_ms > g_bm_max_dt) g_bm_max_dt = dt_ms;
+    if (g_last_tick_ms != 0u) {
+        dt_ms = t0 - g_last_tick_ms;
     }
-    g_bm_last_ms = t0;
-    g_bm_frames++;
+    g_last_tick_ms = t0;
 
     float dt_scale = f_clamp((float)dt_ms * 0.06f, 0.4f, 2.2f);
     step_game(dt_scale);
     render_frame();
-
-    uint32_t cpu = lv_tick_get() - t0;
-    if (cpu > g_bm_max_cpu) g_bm_max_cpu = cpu;
-
-    if (g_bm_win_ms == 0u) {
-        g_bm_win_ms = t0;
-    } else if ((t0 - g_bm_win_ms) >= 1000u) {
-        g_bm_fps      = (int32_t)g_bm_frames;
-        g_bm_dt_disp  = (int32_t)g_bm_max_dt;
-        g_bm_cpu_disp = (int32_t)g_bm_max_cpu;
-        g_bm_frames   = 0u;
-        g_bm_max_dt   = 0u;
-        g_bm_max_cpu  = 0u;
-        g_bm_win_ms   = t0;
-        g_bm_dirty    = 1u;
-    }
 }
 
 /* ---- MiWear App / Page Lifecycle ---- */
@@ -1893,8 +1910,8 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
 
     /* ---- Top HUD ---- */
     ui_hud_l = lv_label_create(ui_bg);
-    lv_set_pos(ui_hud_l, 18, 12);
-    lv_set_text_font(ui_hud_l, LV_FONT_MONTSERRAT_20);
+    lv_set_pos(ui_hud_l, 48, 9);
+    lv_set_text_font(ui_hud_l, LV_FONT_MONTSERRAT_24);
     lv_set_text_color(ui_hud_l, 0x00F0F8FFu);
     lv_obj_clear_flag(ui_hud_l, LV_OBJ_FLAG_CLICKABLE);
 
@@ -1966,51 +1983,17 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     lv_obj_align(ui_ov_cta_lbl, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(ui_ov_cta_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Row 1: Crown Sensitivity Stepper [ - ] [ SENS 0.50 ] [ + ] */
-    ui_btn_sens_dn = make_rect(ui_overlay, 14, 258, 60, 48, 0x00163C6Du, 14u, 2u, 0x004DA6FFu);
-    lv_obj_add_flag(ui_btn_sens_dn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(ui_btn_sens_dn, on_sens_dn_click, LV_EVENT_CLICKED, NULL);
-    {
-        lv_obj_t *l = lv_label_create(ui_btn_sens_dn);
-        lv_set_text_font(l, LV_FONT_MONTSERRAT_24);
-        lv_set_text_color(l, 0x00FFFFFFu);
-        lv_label_set_text(l, "-");
-        lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
-        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
-    }
+    /* Row 1: [ MUSIC: ON ] [ SFX: ON ] */
+    ui_btn_bgm = make_rect(ui_overlay, 14, 270, 158, 50, 0x00332366u, 14u, 2u, 0x00A78BFAu);
+    lv_obj_add_flag(ui_btn_bgm, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ui_btn_bgm, on_bgm_click, LV_EVENT_CLICKED, NULL);
+    ui_lbl_bgm = lv_label_create(ui_btn_bgm);
+    lv_set_text_font(ui_lbl_bgm, LV_FONT_MONTSERRAT_20);
+    lv_set_text_color(ui_lbl_bgm, 0x00FFFFFFu);
+    lv_obj_align(ui_lbl_bgm, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_clear_flag(ui_lbl_bgm, LV_OBJ_FLAG_CLICKABLE);
 
-    ui_btn_sens = make_rect(ui_overlay, 82, 258, 188, 48, 0x0010294Au, 14u, 2u, 0x002B6BB0u);
-    lv_obj_add_flag(ui_btn_sens, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(ui_btn_sens, on_sens_click, LV_EVENT_CLICKED, NULL);
-    ui_lbl_sens = lv_label_create(ui_btn_sens);
-    lv_set_text_font(ui_lbl_sens, LV_FONT_MONTSERRAT_20);
-    lv_set_text_color(ui_lbl_sens, 0x007CEBFFu);
-    lv_obj_align(ui_lbl_sens, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_clear_flag(ui_lbl_sens, LV_OBJ_FLAG_CLICKABLE);
-
-    ui_btn_sens_up = make_rect(ui_overlay, 278, 258, 60, 48, 0x00163C6Du, 14u, 2u, 0x004DA6FFu);
-    lv_obj_add_flag(ui_btn_sens_up, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(ui_btn_sens_up, on_sens_up_click, LV_EVENT_CLICKED, NULL);
-    {
-        lv_obj_t *l = lv_label_create(ui_btn_sens_up);
-        lv_set_text_font(l, LV_FONT_MONTSERRAT_24);
-        lv_set_text_color(l, 0x00FFFFFFu);
-        lv_label_set_text(l, "+");
-        lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
-        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
-    }
-
-    /* Row 2: [ FX: ON ] [ SFX: ON ] */
-    ui_btn_fx = make_rect(ui_overlay, 14, 314, 158, 46, 0x00135C40u, 14u, 2u, 0x004ADE80u);
-    lv_obj_add_flag(ui_btn_fx, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(ui_btn_fx, on_fx_click, LV_EVENT_CLICKED, NULL);
-    ui_lbl_fx = lv_label_create(ui_btn_fx);
-    lv_set_text_font(ui_lbl_fx, LV_FONT_MONTSERRAT_20);
-    lv_set_text_color(ui_lbl_fx, 0x00FFFFFFu);
-    lv_obj_align(ui_lbl_fx, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_clear_flag(ui_lbl_fx, LV_OBJ_FLAG_CLICKABLE);
-
-    ui_btn_sfx = make_rect(ui_overlay, 180, 314, 158, 46, 0x005C410Eu, 14u, 2u, 0x00FFD54Fu);
+    ui_btn_sfx = make_rect(ui_overlay, 180, 270, 158, 50, 0x005C410Eu, 14u, 2u, 0x00FFD54Fu);
     lv_obj_add_flag(ui_btn_sfx, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui_btn_sfx, on_sfx_click, LV_EVENT_CLICKED, NULL);
     ui_lbl_sfx = lv_label_create(ui_btn_sfx);
@@ -2019,20 +2002,20 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     lv_obj_align(ui_lbl_sfx, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(ui_lbl_sfx, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Row 3: [ DIR: NORM ]   TURN -> */
-    ui_btn_dir = make_rect(ui_overlay, 14, 368, 178, 44, 0x00332366u, 14u, 2u, 0x008A68E8u);
-    lv_obj_add_flag(ui_btn_dir, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(ui_btn_dir, on_dir_click, LV_EVENT_CLICKED, NULL);
-    ui_lbl_dir = lv_label_create(ui_btn_dir);
-    lv_set_text_font(ui_lbl_dir, LV_FONT_MONTSERRAT_20);
-    lv_set_text_color(ui_lbl_dir, 0x00FFFFFFu);
-    lv_obj_align(ui_lbl_dir, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_clear_flag(ui_lbl_dir, LV_OBJ_FLAG_CLICKABLE);
+    /* Row 2: [ FX: ON ]   TURN -> */
+    ui_btn_fx = make_rect(ui_overlay, 14, 334, 158, 48, 0x00135C40u, 14u, 2u, 0x004ADE80u);
+    lv_obj_add_flag(ui_btn_fx, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ui_btn_fx, on_fx_click, LV_EVENT_CLICKED, NULL);
+    ui_lbl_fx = lv_label_create(ui_btn_fx);
+    lv_set_text_font(ui_lbl_fx, LV_FONT_MONTSERRAT_20);
+    lv_set_text_color(ui_lbl_fx, 0x00FFFFFFu);
+    lv_obj_align(ui_lbl_fx, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_clear_flag(ui_lbl_fx, LV_OBJ_FLAG_CLICKABLE);
 
     {
         lv_obj_t *cue = lv_label_create(ui_overlay);
-        lv_set_pos(cue, 200, 378);
-        lv_obj_set_width(cue, 140);
+        lv_set_pos(cue, 184, 346);
+        lv_obj_set_width(cue, 152);
         lv_set_text_font(cue, LV_FONT_MONTSERRAT_20);
         lv_set_text_color(cue, 0x007CEBFFu);
         lv_obj_set_local_style_prop(cue, LV_STYLE_TEXT_ALIGN, 2u, 0);
@@ -2062,8 +2045,7 @@ static int page_on_destroy(void *page, lv_obj_t *root, void *data) {
     ui_bg = ui_arena = ui_rail_l = ui_rail_t = ui_rail_b = NULL;
     ui_pad = ui_pad_core = ui_hud_l = ui_hud_fx = ui_btn_pause = ui_serve = NULL;
     ui_overlay = ui_ov_title = ui_ov_stats = ui_ov_cta = ui_ov_cta_lbl = NULL;
-    ui_btn_sens_dn = ui_btn_sens = ui_btn_sens_up = ui_lbl_sens = NULL;
-    ui_btn_fx = ui_lbl_fx = ui_btn_sfx = ui_lbl_sfx = ui_btn_dir = ui_lbl_dir = NULL;
+    ui_btn_bgm = ui_lbl_bgm = ui_btn_fx = ui_lbl_fx = ui_btn_sfx = ui_lbl_sfx = NULL;
     for (int i = 0; i < BRICK_CNT; i++)   ui_bricks[i] = NULL;
     for (int i = 0; i < MAX_RINGS; i++)   ui_rings[i] = NULL;
     for (int i = 0; i < MAX_PARTS; i++)   ui_parts[i] = NULL;
