@@ -58,7 +58,7 @@ All addresses below were verified directly from the full PSRAM + XIP Flash dump 
 | `media_uv_policy_set_stream_volume` | `0x2C8AD679` | `int (uv_loop, "Music", 1..10, NULL, NULL)` — instant hardware volume. |
 | `fw_vib_play` | `0x2C84407C \| 1` | `void (uint8_t effect_id)`: `1` = `CROWN` micro-tick (lightest), `2–3` = medium tap, `4–6` = strong surge/warning buzz. |
 | `fw_go_home` | `0x1C131761` | `void (int anim)` — pass `0` to cleanly exit app to watchface. |
-| `page->on_keyevent` | `miwear_page_t + 0x6C` | Intercepts hardware keys; read `uint32_t key = **(uint32_t **)((uint8_t *)ev + 12)`. Return `1` to consume, `0` to pass to OS. |
+| `page->on_keyevent` | `miwear_page_t + 0x6C` | Intercepts hardware keys; read `uint32_t key = *(const uint32_t *)ev`. Return `1` to consume, `0` to pass to OS. |
 
 > **Hardware Keycodes (`miwear_system.h`):**
 > - `RW6_KEY_CROWN_SHORT` = `0x01000003u` (Crown push click)

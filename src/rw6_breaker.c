@@ -1988,9 +1988,7 @@ static lv_obj_t *make_rect(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, in
 static int page_on_keyevent(void *page, void *ev) {
     (void)page;
     if (!ev) return 0;
-    const uint32_t *key_ptr = *(const uint32_t * const *)((const uint8_t *)ev + 12);
-    if (!key_ptr) return 0;
-    uint32_t key = *key_ptr;
+    uint32_t key = *(const uint32_t *)ev;
 
     /* Crown push button = dedicated game button (start / launch / pause / resume / next) */
     if (key == RW6_KEY_CROWN_SHORT) {

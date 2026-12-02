@@ -1745,9 +1745,7 @@ static void handle_action_click(void) {
 static int page_on_keyevent(void *page, void *ev) {
     (void)page;
     if (!ev) return 0;
-    const uint32_t *kp = *(const uint32_t * const *)((const uint8_t *)ev + 12);
-    if (!kp) return 0;
-    uint32_t key = *kp;
+    uint32_t key = *(const uint32_t *)ev;
 
     if (key == RW6_KEY_CROWN_SHORT) {
         handle_action_click();
