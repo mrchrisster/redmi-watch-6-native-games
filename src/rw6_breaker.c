@@ -80,7 +80,10 @@
 #define PHASE_PAUSE     5
 
 #define CROWN_SENS      0.50f
-#define CFG_MAGIC_V5    0xCB050005u
+#define VOL_MIN         1
+#define VOL_MAX         10
+#define VOL_DEFAULT     7
+#define CFG_MAGIC_V6    0xCB060006u
 
 #define PK_WIDE         0
 #define PK_MULTI        1
@@ -207,12 +210,14 @@ typedef int   (*uv_pl_loop_t)(void *h, int loop, void *cb, void *cookie);
 typedef int   (*uv_pl_start_t)(void *h, const char *stream, void (*cb)(void *, int), void *cookie);
 typedef int   (*uv_pl_reset_t)(void *h, void *cb, void *cookie);
 typedef int   (*uv_pl_close_t)(void *h, int pending, void *cb);
+typedef int   (*uv_pol_vol_t)(void *loop, const char *stream, int vol, void *cb, void *cookie);
 #define uv_pl_open   ((uv_pl_open_t)(0x1C03C1A1u))
 #define uv_pl_prep   ((uv_pl_prep_t)(0x1C03C361u))
 #define uv_pl_loop   ((uv_pl_loop_t)(0x2C8AC8A9u))
 #define uv_pl_start  ((uv_pl_start_t)(0x1C03C521u))
 #define uv_pl_reset  ((uv_pl_reset_t)(0x2C8AACB9u))
 #define uv_pl_close  ((uv_pl_close_t)(0x2C8AD4C1u))
+#define uv_pol_vol   ((uv_pol_vol_t)(0x2C8AD679u))
 
 /* Dedicated InMusic0 (looping BGM) + InMusic1 (SFX) hardware mixer channels */
 static void   *g_bgm_h    = NULL;
@@ -312,19 +317,44 @@ static int wav_exists(const char *path) {
     return 1;
 }
 
-/* Stream a seamless 6.4s (32-step @ 200ms) retro arcade synthwave loop directly to flash */
+/* Stream a seamless 16.0s (8-bar, 64-step @ 250ms = 120 BPM) jazzy Caribbean reggae steelpan groove */
 static void gen_bgm_wav(const char *path) {
-    /* 4-bar Am -> F -> C -> G progression, 8 steps per bar (32 steps total) */
-    static const float BASS_HZ[4] = { 220.00f, 174.61f, 261.63f, 196.00f };
-    static const float LEAD_HZ[32] = {
-        /* Bar 1: Am */ 440.00f, 523.25f, 659.25f, 523.25f, 880.00f, 783.99f, 659.25f, 523.25f,
-        /* Bar 2: F  */ 349.23f, 440.00f, 523.25f, 659.25f, 698.46f, 659.25f, 523.25f, 440.00f,
-        /* Bar 3: C  */ 523.25f, 659.25f, 783.99f, 659.25f, 1046.50f, 880.00f, 783.99f, 659.25f,
-        /* Bar 4: G  */ 392.00f, 493.88f, 587.33f, 783.99f, 659.25f, 587.33f, 493.88f, 523.25f
+    /* 16 half-bars (4 steps each) of jazzy island harmony:
+       Cmaj7 | Cmaj7 | Am7 | Am7 | Fmaj7 | Fmaj7 | G7 | G7 |
+       Dm7   | Dm7   | G9  | G9  | Em7   | A7    | Dm7| G7 */
+    static const float BASS_ROOT[16] = {
+        261.63f, 261.63f, 220.00f, 220.00f, 174.61f, 174.61f, 196.00f, 196.00f,
+        293.66f, 293.66f, 196.00f, 196.00f, 329.63f, 220.00f, 293.66f, 196.00f
+    };
+    static const float BASS_FIFTH[16] = {
+        196.00f, 329.63f, 329.63f, 261.63f, 261.63f, 220.00f, 293.66f, 246.94f,
+        220.00f, 349.23f, 293.66f, 246.94f, 246.94f, 277.18f, 220.00f, 293.66f
+    };
+    /* Reggae off-beat skank triads (3 notes per half-bar, upper voicings for watch speaker clarity) */
+    static const float CHORD_HZ[16][3] = {
+        { 523.25f, 659.25f, 987.77f }, { 523.25f, 659.25f, 987.77f }, /* Cmaj7 */
+        { 440.00f, 523.25f, 783.99f }, { 440.00f, 523.25f, 783.99f }, /* Am7   */
+        { 440.00f, 523.25f, 659.25f }, { 440.00f, 523.25f, 659.25f }, /* Fmaj7 */
+        { 493.88f, 587.33f, 698.46f }, { 493.88f, 587.33f, 698.46f }, /* G7    */
+        { 440.00f, 523.25f, 698.46f }, { 440.00f, 523.25f, 698.46f }, /* Dm7   */
+        { 493.88f, 659.25f, 880.00f }, { 493.88f, 659.25f, 880.00f }, /* G9    */
+        { 493.88f, 587.33f, 783.99f }, { 554.37f, 659.25f, 783.99f }, /* Em7, A7 */
+        { 440.00f, 523.25f, 698.46f }, { 493.88f, 587.33f, 783.99f }  /* Dm7, G7 */
+    };
+    /* Breezy, non-repetitive 8-bar Caribbean steelpan melody (0 = rest for breathing room!) */
+    static const float PAN_HZ[64] = {
+        /* Bar 1 (Cmaj7) */ 659.25f, 0.0f,    783.99f, 987.77f, 880.00f, 783.99f, 0.0f,    659.25f,
+        /* Bar 2 (Am7)   */ 0.0f,    523.25f, 659.25f, 783.99f, 659.25f, 0.0f,    587.33f, 523.25f,
+        /* Bar 3 (Fmaj7) */ 659.25f, 698.46f, 880.00f, 0.0f,    783.99f, 698.46f, 659.25f, 0.0f,
+        /* Bar 4 (G7)    */ 587.33f, 0.0f,    698.46f, 783.99f, 987.77f, 880.00f, 783.99f, 0.0f,
+        /* Bar 5 (Dm7)   */ 880.00f, 0.0f,    1046.50f,880.00f, 783.99f, 698.46f, 0.0f,    659.25f,
+        /* Bar 6 (G9)    */ 587.33f, 659.25f, 783.99f, 880.00f, 0.0f,    783.99f, 659.25f, 587.33f,
+        /* Bar 7 (Em7-A7)*/ 783.99f, 0.0f,    987.77f, 880.00f, 783.99f, 659.25f, 554.37f, 659.25f,
+        /* Bar 8 (Dm7-G7)*/ 698.46f, 0.0f,    587.33f, 698.46f, 783.99f, 0.0f,    659.25f, 587.33f
     };
 
-    const uint32_t step_smp = (200u * WAV_SR) / 1000u; /* 3200 samples per step */
-    const uint32_t total_smp = step_smp * 32u;         /* 102400 samples = 6.4s */
+    const uint32_t step_smp = (250u * WAV_SR) / 1000u; /* 4000 samples per 8th-note (120 BPM) */
+    const uint32_t total_smp = step_smp * 64u;         /* 256000 samples = 16.0s */
 
     void *fp = fw_fopen(path, "wb");
     if (!fp) return;
@@ -333,40 +363,74 @@ static void gen_bgm_wav(const char *path) {
     write_wav_header(hdr, total_smp);
     fw_fwrite(hdr, 1u, 44u, fp);
 
-    float ph_b1 = 0.0f, ph_b2 = 0.0f, ph_l = 0.0f;
+    float ph_b1 = 0.0f, ph_b2 = 0.0f;
+    float ph_c0 = 0.0f, ph_c1 = 0.0f, ph_c2 = 0.0f;
+    float ph_p  = 0.0f, ph_rim = 0.0f;
     const float inv_sr = 1.0f / (float)WAV_SR;
     const float inv_step = 1.0f / (float)step_smp;
 
-    for (uint32_t st = 0; st < 32u; st++) {
-        float bf = BASS_HZ[st >> 3];
-        float lf = LEAD_HZ[st];
+    for (uint32_t st = 0; st < 64u; st++) {
+        uint32_t hb = st >> 2;        /* half-bar 0..15 */
+        uint32_t bs = st & 7u;        /* step within bar 0..7 */
+
+        /* Reggae syncopated bass hits on steps 0, 3, 4, 6 */
+        float bf = (bs == 0u || bs == 4u) ? BASS_ROOT[hb] : BASS_FIFTH[hb];
+        uint8_t has_bass  = (bs == 0u || bs == 3u || bs == 4u || bs == 6u) ? 1u : 0u;
+        /* Classic reggae off-beat skank chops on odd steps (1, 3, 5, 7) */
+        uint8_t has_skank = (bs & 1u) ? 1u : 0u;
+        /* Subtle one-drop wooden rim click on beat 3 (step 4) */
+        uint8_t has_rim   = (bs == 4u) ? 1u : 0u;
+        float pf = PAN_HZ[st];
+
         float db1 = 2.0f * PI_F * bf * inv_sr;
         float db2 = 2.0f * PI_F * (bf * 2.0f) * inv_sr;
-        float dl  = 2.0f * PI_F * lf * inv_sr;
-        uint32_t bass_pulse = (st & 1u) == 0u ? 1u : 0u;
+        float dc0 = 2.0f * PI_F * CHORD_HZ[hb][0] * inv_sr;
+        float dc1 = 2.0f * PI_F * CHORD_HZ[hb][1] * inv_sr;
+        float dc2 = 2.0f * PI_F * CHORD_HZ[hb][2] * inv_sr;
+        float dp  = 2.0f * PI_F * pf * inv_sr;
+        float dr  = 2.0f * PI_F * 1180.0f * inv_sr;
 
         for (uint32_t i = 0; i < step_smp; i++) {
             float t = (float)i * inv_step;
-            ph_b1 += db1; if (ph_b1 > 2.0f * PI_F) ph_b1 -= 2.0f * PI_F;
-            ph_b2 += db2; if (ph_b2 > 2.0f * PI_F) ph_b2 -= 2.0f * PI_F;
-            ph_l  += dl;  if (ph_l  > 2.0f * PI_F) ph_l  -= 2.0f * PI_F;
+            float mix = 0.0f;
 
-            /* Soft attack/release envelopes for click-free steps */
-            float env_l = (i < 64u) ? ((float)i * (1.0f / 64.0f)) : (1.0f - t * 0.72f);
-            float env_b = bass_pulse
-                ? ((i < 48u) ? ((float)i * (1.0f / 48.0f)) : (1.0f - t * 0.55f))
-                : (0.45f * (1.0f - t * 0.50f));
+            /* 1. Warm bouncy dub bass (root + octave for micro-speaker punch) */
+            if (has_bass) {
+                ph_b1 += db1; if (ph_b1 > 2.0f * PI_F) ph_b1 -= 2.0f * PI_F;
+                ph_b2 += db2; if (ph_b2 > 2.0f * PI_F) ph_b2 -= 2.0f * PI_F;
+                float eb = (i < 48u) ? ((float)i * (1.0f / 48.0f)) : (1.0f - t * 0.72f);
+                if (eb < 0.0f) eb = 0.0f;
+                mix += (f_sin(ph_b1) * 0.42f + f_sin(ph_b2) * 0.58f) * eb * 0.34f;
+            }
 
-            /* Warm bass (fundamental + octave so watch micro-speaker carries it) */
-            float bass = (f_sin(ph_b1) * 0.45f + f_sin(ph_b2) * 0.55f) * env_b;
+            /* 2. Crisp reggae off-beat skank organ/guitar chop */
+            if (has_skank && i < 1400u) {
+                ph_c0 += dc0; if (ph_c0 > 2.0f * PI_F) ph_c0 -= 2.0f * PI_F;
+                ph_c1 += dc1; if (ph_c1 > 2.0f * PI_F) ph_c1 -= 2.0f * PI_F;
+                ph_c2 += dc2; if (ph_c2 > 2.0f * PI_F) ph_c2 -= 2.0f * PI_F;
+                float ts = (float)i * (1.0f / 1400.0f);
+                float es = (i < 24u) ? ((float)i * (1.0f / 24.0f)) : ((1.0f - ts) * (1.0f - ts));
+                mix += (f_sin(ph_c0) + f_sin(ph_c1) + f_sin(ph_c2)) * (0.33f * es * 0.30f);
+            }
 
-            /* Soft retro chiptune lead (gentle sine + soft square tint) */
-            float ls = f_sin(ph_l);
-            float lq = ls >= 0.0f ? 0.22f : -0.22f;
-            float lead = (ls * 0.78f + lq) * env_l;
+            /* 3. Caribbean steelpan melody (warm mallet fundamental + shimmering 2nd/3rd harmonics) */
+            if (pf > 1.0f) {
+                ph_p += dp; if (ph_p > 2.0f * PI_F) ph_p -= 2.0f * PI_F;
+                float ep = (i < 32u) ? ((float)i * (1.0f / 32.0f)) : ((1.0f - t * 0.78f) * (1.0f - t * 0.55f));
+                float h_dec = (1.0f - t) * (1.0f - t);
+                float pan = f_sin(ph_p) * 0.70f + f_sin(ph_p * 2.0f) * (0.24f * h_dec) + f_sin(ph_p * 3.0f) * (0.08f * h_dec);
+                mix += pan * ep * 0.44f;
+            }
 
-            /* Balanced background level so SFX always cut through clearly */
-            int32_t s = (int32_t)((bass * 0.42f + lead * 0.58f) * 8600.0f);
+            /* 4. Subtle wooden one-drop rim click on beat 3 */
+            if (has_rim && i < 280u) {
+                ph_rim += dr; if (ph_rim > 2.0f * PI_F) ph_rim -= 2.0f * PI_F;
+                float tr = (float)i * (1.0f / 280.0f);
+                float er = (1.0f - tr) * (1.0f - tr);
+                mix += f_sin(ph_rim) * er * 0.22f;
+            }
+
+            int32_t s = (int32_t)(mix * 11500.0f);
             if (s > 32767) s = 32767;
             if (s < -32767) s = -32767;
             g_wav_pcm[i] = (int16_t)s;
@@ -381,7 +445,7 @@ static void gen_bgm_wav(const char *path) {
 static void init_arcade_wavs(void) {
     if (g_wavs_ready) return;
     g_wavs_ready = 1u;
-    if (wav_exists("/data/native/cb_16k_v6.ok")) return;
+    if (wav_exists("/data/native/cb_16k_v7.ok")) return;
     /* Short, small, deep woody "tok" tuned for watch micro-speaker */
     gen_sweep_wav("/data/native/cb_brk.wav", 110u, 480.0f, 280.0f, 720.0f, 0.92f);
     /* Clear, soft, inconspicuous two-note chime on power-up (G5 -> C6) */
@@ -389,10 +453,10 @@ static void init_arcade_wavs(void) {
         static const float pku[2] = { 784.0f, 1046.5f };
         gen_arp_wav("/data/native/cb_pku.wav", pku, 2, 75u, 0.95f);
     }
-    /* Seamless 6.4s chill retro arcade background loop */
+    /* Seamless 16s jazzy Caribbean reggae steelpan loop */
     gen_bgm_wav("/data/native/cb_bgm.wav");
     {
-        void *fp = fw_fopen("/data/native/cb_16k_v6.ok", "wb");
+        void *fp = fw_fopen("/data/native/cb_16k_v7.ok", "wb");
         if (fp) { fw_fwrite("1", 1u, 1u, fp); fw_fflush(fp); fw_fclose(fp); }
     }
 }
@@ -481,6 +545,9 @@ static struct {
     int32_t  fx_on;
     int32_t  sfx_on;
     int32_t  bgm_on;
+    int32_t  vol;
+    int32_t  fps_on;
+    uint8_t  dbg_open;
 
     /* Juice timers */
     uint8_t  shake;
@@ -553,19 +620,42 @@ static lv_obj_t *ui_ov_cta = NULL;
 static lv_obj_t *ui_ov_cta_lbl = NULL;
 static lv_obj_t *ui_btn_bgm = NULL;
 static lv_obj_t *ui_lbl_bgm = NULL;
-static lv_obj_t *ui_btn_fx = NULL;
-static lv_obj_t *ui_lbl_fx = NULL;
 static lv_obj_t *ui_btn_sfx = NULL;
 static lv_obj_t *ui_lbl_sfx = NULL;
+static lv_obj_t *ui_btn_vol_dn = NULL;
+static lv_obj_t *ui_btn_vol = NULL;
+static lv_obj_t *ui_lbl_vol = NULL;
+static lv_obj_t *ui_btn_vol_up = NULL;
+static lv_obj_t *ui_btn_dbg = NULL;
+static lv_obj_t *ui_lbl_dbg = NULL;
+static lv_obj_t *ui_btn_fx = NULL;
+static lv_obj_t *ui_lbl_fx = NULL;
+static lv_obj_t *ui_btn_fps = NULL;
+static lv_obj_t *ui_lbl_fps = NULL;
 
-static char hud_l_buf[36];
+static char hud_l_buf[48];
 static char hud_fx_buf[24];
 static char ov_stats_buf[72];
+static char vol_lbl_buf[16];
 
 static uint32_t g_last_tick_ms = 0u;
+static uint32_t g_bm_win_ms  = 0u;
+static uint32_t g_bm_frames  = 0u;
+static uint32_t g_bm_max_dt  = 0u;
+static int32_t  g_bm_fps     = 0;
+static int32_t  g_bm_dt_disp = 0;
+static uint8_t  g_bm_dirty   = 0u;
+
+static void apply_hw_volume(void) {
+    void *loop = *(void * volatile *)0x3C4782B0u;
+    if (loop) {
+        uv_pol_vol(loop, "Music", G.vol, NULL, NULL);
+    }
+}
 
 static void bgm_sync(void) {
     if (!g_page_alive) return;
+    apply_hw_volume();
     if (!G.bgm_on) {
         bgm_stop();
         return;
@@ -610,17 +700,29 @@ static void play_micro_buzz(void) {
 
 /* ---- Persistence (/data/native/cb.cfg) ---- */
 static void load_cfg(void) {
-    G.best   = 0;
-    G.fx_on  = 1;
-    G.sfx_on = 1;
-    G.bgm_on = 1;
+    G.best     = 0;
+    G.fx_on    = 1;
+    G.sfx_on   = 1;
+    G.bgm_on   = 1;
+    G.vol      = VOL_DEFAULT;
+    G.fps_on   = 0;
+    G.dbg_open = 0u;
 
     void *fp = fw_fopen("/data/native/cb.cfg", "rb");
     if (!fp) return;
-    uint32_t raw[6];
-    uint32_t n = fw_fread(raw, 4u, 6u, fp);
+    uint32_t raw[7];
+    uint32_t n = fw_fread(raw, 4u, 7u, fp);
     fw_fclose(fp);
-    if (n >= 5u && raw[0] == CFG_MAGIC_V5) {
+    if (n >= 7u && raw[0] == CFG_MAGIC_V6) {
+        int32_t bs = (int32_t)raw[1];
+        int32_t vl = (int32_t)raw[5];
+        if (bs >= 0 && bs < 9999999) G.best = bs;
+        G.fx_on  = raw[2] ? 1 : 0;
+        G.sfx_on = raw[3] ? 1 : 0;
+        G.bgm_on = raw[4] ? 1 : 0;
+        if (vl >= VOL_MIN && vl <= VOL_MAX) G.vol = vl;
+        G.fps_on = raw[6] ? 1 : 0;
+    } else if (n >= 5u && raw[0] == 0xCB050005u) {
         int32_t bs = (int32_t)raw[1];
         if (bs >= 0 && bs < 9999999) G.best = bs;
         G.fx_on  = raw[2] ? 1 : 0;
@@ -637,14 +739,16 @@ static void load_cfg(void) {
 static void save_cfg(void) {
     void *fp = fw_fopen("/data/native/cb.cfg", "wb");
     if (!fp) return;
-    uint32_t raw[5] = {
-        CFG_MAGIC_V5,
+    uint32_t raw[7] = {
+        CFG_MAGIC_V6,
         (uint32_t)G.best,
         (uint32_t)G.fx_on,
         (uint32_t)G.sfx_on,
-        (uint32_t)G.bgm_on
+        (uint32_t)G.bgm_on,
+        (uint32_t)G.vol,
+        (uint32_t)G.fps_on
     };
-    fw_fwrite(raw, 4u, 5u, fp);
+    fw_fwrite(raw, 4u, 7u, fp);
     fw_fflush(fp);
     fw_fclose(fp);
 }
@@ -1423,17 +1527,25 @@ static void update_vfx_ui(void) {
 }
 
 static void update_hud_and_overlay(void) {
-    /* Left HUD: ONLY re-render when level, score, or flash state actually changes! */
+    /* Left HUD: ONLY re-render when level, score, flash, or debug FPS changes! */
     int32_t sf = G.score_flash > 0 ? 1 : 0;
-    if (ui_hud_l && (G.level != G.c_hud_lvl || G.score != G.c_hud_score || sf != G.c_hud_sflash)) {
+    if (ui_hud_l && (G.level != G.c_hud_lvl || G.score != G.c_hud_score || sf != G.c_hud_sflash || (G.fps_on && g_bm_dirty))) {
         G.c_hud_lvl = G.level;
         G.c_hud_score = G.score;
         G.c_hud_sflash = sf;
+        g_bm_dirty = 0u;
         char *p = hud_l_buf, *end = hud_l_buf + sizeof(hud_l_buf) - 1;
         p = fmt_s(p, end, "L");
         p = fmt_i(p, end, G.level + 1);
-        p = fmt_s(p, end, "  ");
+        p = fmt_s(p, end, " ");
         p = fmt_i(p, end, G.score);
+        if (G.fps_on && g_bm_fps > 0) {
+            p = fmt_s(p, end, " ");
+            p = fmt_i(p, end, g_bm_fps);
+            p = fmt_s(p, end, "f/");
+            p = fmt_i(p, end, g_bm_dt_disp);
+            p = fmt_s(p, end, "m");
+        }
         *p = '\0';
         lv_label_set_text(ui_hud_l, hud_l_buf);
         lv_set_text_color(ui_hud_l, sf ? 0x00FFD54Fu : 0x00F0F8FFu);
@@ -1689,19 +1801,56 @@ static void sync_setting_buttons(void) {
         lv_set_bg_color(ui_btn_sfx, G.sfx_on ? 0x005C410Eu : 0x002B2B3Du);
         lv_set_border_color(ui_btn_sfx, G.sfx_on ? 0x00FFD54Fu : 0x006B7280u);
     }
-    if (ui_lbl_fx)   lv_label_set_text(ui_lbl_fx, G.fx_on ? "FX: ON" : "FX: OFF");
+    if (ui_lbl_vol) {
+        char *p = vol_lbl_buf, *end = vol_lbl_buf + sizeof(vol_lbl_buf) - 1;
+        p = fmt_s(p, end, "VOL ");
+        p = fmt_i(p, end, G.vol);
+        p = fmt_s(p, end, "/10");
+        *p = '\0';
+        lv_label_set_text(ui_lbl_vol, vol_lbl_buf);
+    }
+    if (ui_lbl_fx)   lv_label_set_text(ui_lbl_fx, G.fx_on ? "VFX: ON" : "VFX: OFF");
     if (ui_btn_fx) {
         lv_set_bg_color(ui_btn_fx, G.fx_on ? 0x00135C40u : 0x002B2B3Du);
         lv_set_border_color(ui_btn_fx, G.fx_on ? 0x004ADE80u : 0x006B7280u);
+    }
+    if (ui_lbl_fps)  lv_label_set_text(ui_lbl_fps, G.fps_on ? "FPS: ON" : "FPS: OFF");
+    if (ui_btn_fps) {
+        lv_set_bg_color(ui_btn_fps, G.fps_on ? 0x00163C6Du : 0x002B2B3Du);
+        lv_set_border_color(ui_btn_fps, G.fps_on ? 0x004DA6FFu : 0x006B7280u);
+    }
+    if (ui_lbl_dbg)  lv_label_set_text(ui_lbl_dbg, G.dbg_open ? "BACK" : "DEBUG");
+
+    /* Toggle main controls vs debug controls */
+    if (G.dbg_open) {
+        if (ui_btn_bgm)    lv_obj_add_flag(ui_btn_bgm, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_sfx)    lv_obj_add_flag(ui_btn_sfx, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_vol_dn) lv_obj_add_flag(ui_btn_vol_dn, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_vol)    lv_obj_add_flag(ui_btn_vol, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_vol_up) lv_obj_add_flag(ui_btn_vol_up, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_fx)     lv_obj_clear_flag(ui_btn_fx, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_fps)    lv_obj_clear_flag(ui_btn_fps, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        if (ui_btn_bgm)    lv_obj_clear_flag(ui_btn_bgm, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_sfx)    lv_obj_clear_flag(ui_btn_sfx, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_vol_dn) lv_obj_clear_flag(ui_btn_vol_dn, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_vol)    lv_obj_clear_flag(ui_btn_vol, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_vol_up) lv_obj_clear_flag(ui_btn_vol_up, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_fx)     lv_obj_add_flag(ui_btn_fx, LV_OBJ_FLAG_HIDDEN);
+        if (ui_btn_fps)    lv_obj_add_flag(ui_btn_fps, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
 static void on_screen_click(lv_event_t *e) {
     (void)e;
     if (G.phase == PHASE_TITLE || G.phase == PHASE_OVER) {
+        G.dbg_open = 0u;
+        sync_setting_buttons();
         start_game();
         bgm_sync();
     } else if (G.phase == PHASE_PAUSE) {
+        G.dbg_open = 0u;
+        sync_setting_buttons();
         G.phase = G.prev_phase;
         bgm_sync();
     } else if (G.phase == PHASE_CLEAR) {
@@ -1734,6 +1883,30 @@ static void on_bgm_click(lv_event_t *e) {
     bgm_sync();
 }
 
+static void on_vol_dn_click(lv_event_t *e) {
+    (void)e;
+    if (G.vol > VOL_MIN) G.vol--;
+    apply_hw_volume();
+    sync_setting_buttons();
+    save_cfg();
+    if (!G.bgm_on && G.sfx_on) play_sfx("/data/native/cb_brk.wav", 1u);
+}
+
+static void on_vol_up_click(lv_event_t *e) {
+    (void)e;
+    if (G.vol < VOL_MAX) G.vol++;
+    apply_hw_volume();
+    sync_setting_buttons();
+    save_cfg();
+    if (!G.bgm_on && G.sfx_on) play_sfx("/data/native/cb_brk.wav", 1u);
+}
+
+static void on_dbg_click(lv_event_t *e) {
+    (void)e;
+    G.dbg_open = !G.dbg_open;
+    sync_setting_buttons();
+}
+
 static void on_fx_click(lv_event_t *e) {
     (void)e;
     G.fx_on = !G.fx_on;
@@ -1745,12 +1918,23 @@ static void on_fx_click(lv_event_t *e) {
     save_cfg();
 }
 
+static void on_fps_click(lv_event_t *e) {
+    (void)e;
+    G.fps_on = !G.fps_on;
+    G.c_hud_score = -1; /* force HUD refresh */
+    sync_setting_buttons();
+    save_cfg();
+}
+
 static void on_sfx_click(lv_event_t *e) {
     (void)e;
     G.sfx_on = !G.sfx_on;
     sync_setting_buttons();
     save_cfg();
-    if (G.sfx_on) play_sfx("/data/native/cb_brk.wav", 1u);
+    if (G.sfx_on) {
+        apply_hw_volume();
+        play_sfx("/data/native/cb_brk.wav", 1u);
+    }
 }
 
 static void on_frame_timer(lv_timer_t *t) {
@@ -1759,8 +1943,23 @@ static void on_frame_timer(lv_timer_t *t) {
     uint32_t dt_ms = 16u;
     if (g_last_tick_ms != 0u) {
         dt_ms = t0 - g_last_tick_ms;
+        if (G.fps_on && dt_ms > g_bm_max_dt) g_bm_max_dt = dt_ms;
     }
     g_last_tick_ms = t0;
+
+    if (G.fps_on) {
+        g_bm_frames++;
+        if (g_bm_win_ms == 0u) {
+            g_bm_win_ms = t0;
+        } else if ((t0 - g_bm_win_ms) >= 1000u) {
+            g_bm_fps     = (int32_t)g_bm_frames;
+            g_bm_dt_disp = (int32_t)g_bm_max_dt;
+            g_bm_frames  = 0u;
+            g_bm_max_dt  = 0u;
+            g_bm_win_ms  = t0;
+            g_bm_dirty   = 1u;
+        }
+    }
 
     float dt_scale = f_clamp((float)dt_ms * 0.06f, 0.4f, 2.2f);
     step_game(dt_scale);
@@ -1991,7 +2190,7 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     lv_obj_clear_flag(ui_ov_cta_lbl, LV_OBJ_FLAG_CLICKABLE);
 
     /* Row 1: [ MUSIC: ON ] [ SFX: ON ] */
-    ui_btn_bgm = make_rect(ui_overlay, 14, 270, 158, 50, 0x00332366u, 14u, 2u, 0x00A78BFAu);
+    ui_btn_bgm = make_rect(ui_overlay, 14, 258, 158, 48, 0x00332366u, 14u, 2u, 0x00A78BFAu);
     lv_obj_add_flag(ui_btn_bgm, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui_btn_bgm, on_bgm_click, LV_EVENT_CLICKED, NULL);
     ui_lbl_bgm = lv_label_create(ui_btn_bgm);
@@ -2000,7 +2199,7 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     lv_obj_align(ui_lbl_bgm, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(ui_lbl_bgm, LV_OBJ_FLAG_CLICKABLE);
 
-    ui_btn_sfx = make_rect(ui_overlay, 180, 270, 158, 50, 0x005C410Eu, 14u, 2u, 0x00FFD54Fu);
+    ui_btn_sfx = make_rect(ui_overlay, 180, 258, 158, 48, 0x005C410Eu, 14u, 2u, 0x00FFD54Fu);
     lv_obj_add_flag(ui_btn_sfx, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui_btn_sfx, on_sfx_click, LV_EVENT_CLICKED, NULL);
     ui_lbl_sfx = lv_label_create(ui_btn_sfx);
@@ -2009,9 +2208,42 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     lv_obj_align(ui_lbl_sfx, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(ui_lbl_sfx, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Row 2: [ FX: ON ]   TURN -> */
-    ui_btn_fx = make_rect(ui_overlay, 14, 334, 158, 48, 0x00135C40u, 14u, 2u, 0x004ADE80u);
+    /* Row 2: Hardware Volume Stepper [ - ] [ VOL 7/10 ] [ + ] */
+    ui_btn_vol_dn = make_rect(ui_overlay, 14, 316, 62, 46, 0x00163C6Du, 14u, 2u, 0x004DA6FFu);
+    lv_obj_add_flag(ui_btn_vol_dn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ui_btn_vol_dn, on_vol_dn_click, LV_EVENT_CLICKED, NULL);
+    {
+        lv_obj_t *l = lv_label_create(ui_btn_vol_dn);
+        lv_set_text_font(l, LV_FONT_MONTSERRAT_24);
+        lv_set_text_color(l, 0x00FFFFFFu);
+        lv_label_set_text(l, "-");
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    }
+
+    ui_btn_vol = make_rect(ui_overlay, 84, 316, 184, 46, 0x0010294Au, 14u, 2u, 0x002B6BB0u);
+    ui_lbl_vol = lv_label_create(ui_btn_vol);
+    lv_set_text_font(ui_lbl_vol, LV_FONT_MONTSERRAT_20);
+    lv_set_text_color(ui_lbl_vol, 0x007CEBFFu);
+    lv_obj_align(ui_lbl_vol, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_clear_flag(ui_lbl_vol, LV_OBJ_FLAG_CLICKABLE);
+
+    ui_btn_vol_up = make_rect(ui_overlay, 276, 316, 62, 46, 0x00163C6Du, 14u, 2u, 0x004DA6FFu);
+    lv_obj_add_flag(ui_btn_vol_up, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ui_btn_vol_up, on_vol_up_click, LV_EVENT_CLICKED, NULL);
+    {
+        lv_obj_t *l = lv_label_create(ui_btn_vol_up);
+        lv_set_text_font(l, LV_FONT_MONTSERRAT_24);
+        lv_set_text_color(l, 0x00FFFFFFu);
+        lv_label_set_text(l, "+");
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    }
+
+    /* Debug drawer controls (hidden until DEBUG tapped) */
+    ui_btn_fx = make_rect(ui_overlay, 14, 280, 158, 52, 0x00135C40u, 14u, 2u, 0x004ADE80u);
     lv_obj_add_flag(ui_btn_fx, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(ui_btn_fx, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(ui_btn_fx, on_fx_click, LV_EVENT_CLICKED, NULL);
     ui_lbl_fx = lv_label_create(ui_btn_fx);
     lv_set_text_font(ui_lbl_fx, LV_FONT_MONTSERRAT_20);
@@ -2019,9 +2251,29 @@ static int page_on_create(void *page, lv_obj_t *root, void *data) {
     lv_obj_align(ui_lbl_fx, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(ui_lbl_fx, LV_OBJ_FLAG_CLICKABLE);
 
+    ui_btn_fps = make_rect(ui_overlay, 180, 280, 158, 52, 0x00163C6Du, 14u, 2u, 0x004DA6FFu);
+    lv_obj_add_flag(ui_btn_fps, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(ui_btn_fps, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(ui_btn_fps, on_fps_click, LV_EVENT_CLICKED, NULL);
+    ui_lbl_fps = lv_label_create(ui_btn_fps);
+    lv_set_text_font(ui_lbl_fps, LV_FONT_MONTSERRAT_20);
+    lv_set_text_color(ui_lbl_fps, 0x00FFFFFFu);
+    lv_obj_align(ui_lbl_fps, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_clear_flag(ui_lbl_fps, LV_OBJ_FLAG_CLICKABLE);
+
+    /* Bottom row: subtle [ DEBUG ] pill + TURN -> */
+    ui_btn_dbg = make_rect(ui_overlay, 14, 376, 108, 34, 0x00182238u, 10u, 1u, 0x00475569u);
+    lv_obj_add_flag(ui_btn_dbg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ui_btn_dbg, on_dbg_click, LV_EVENT_CLICKED, NULL);
+    ui_lbl_dbg = lv_label_create(ui_btn_dbg);
+    lv_set_text_font(ui_lbl_dbg, LV_FONT_MONTSERRAT_14);
+    lv_set_text_color(ui_lbl_dbg, 0x0094A3B8u);
+    lv_obj_align(ui_lbl_dbg, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_clear_flag(ui_lbl_dbg, LV_OBJ_FLAG_CLICKABLE);
+
     {
         lv_obj_t *cue = lv_label_create(ui_overlay);
-        lv_set_pos(cue, 184, 346);
+        lv_set_pos(cue, 184, 380);
         lv_obj_set_width(cue, 152);
         lv_set_text_font(cue, LV_FONT_MONTSERRAT_20);
         lv_set_text_color(cue, 0x007CEBFFu);
@@ -2052,7 +2304,9 @@ static int page_on_destroy(void *page, lv_obj_t *root, void *data) {
     ui_bg = ui_arena = ui_rail_l = ui_rail_t = ui_rail_b = NULL;
     ui_pad = ui_pad_core = ui_hud_l = ui_hud_fx = ui_btn_pause = ui_serve = NULL;
     ui_overlay = ui_ov_title = ui_ov_stats = ui_ov_cta = ui_ov_cta_lbl = NULL;
-    ui_btn_bgm = ui_lbl_bgm = ui_btn_fx = ui_lbl_fx = ui_btn_sfx = ui_lbl_sfx = NULL;
+    ui_btn_bgm = ui_lbl_bgm = ui_btn_sfx = ui_lbl_sfx = NULL;
+    ui_btn_vol_dn = ui_btn_vol = ui_lbl_vol = ui_btn_vol_up = NULL;
+    ui_btn_dbg = ui_lbl_dbg = ui_btn_fx = ui_lbl_fx = ui_btn_fps = ui_lbl_fps = NULL;
     for (int i = 0; i < BRICK_CNT; i++)   ui_bricks[i] = NULL;
     for (int i = 0; i < MAX_RINGS; i++)   ui_rings[i] = NULL;
     for (int i = 0; i < MAX_PARTS; i++)   ui_parts[i] = NULL;
