@@ -1019,8 +1019,9 @@ static void break_brick(int idx) {
     uint32_t col = brick_bright(br->ch, 1);
     br->break_anim = G.fx_on ? 9u : 3u;
     sync_brick_ui(idx);
-    spawn_particles(cx, cy, col, 4, 2.0f, 5.6f, 8.0f);
-    spawn_ring(cx, cy, brick_rim(br->ch, 1));
+    int mb = (G.balls[0].active + G.balls[1].active + G.balls[2].active) > 1;
+    spawn_particles(cx, cy, col, mb ? 2 : 4, 2.0f, 5.6f, 8.0f);
+    if (!mb) spawn_ring(cx, cy, brick_rim(br->ch, 1));
     spawn_score_popup(cx, cy, pts, G.combo);
     play_micro_buzz();
     play_sfx("/data/native/cb_brk.wav", 0u);
@@ -1578,6 +1579,12 @@ static void render_frame(void) {
     static const int32_t  trail_sz[TRAIL_LEN] = { 15, 11, 7 };
     static const uint32_t trail_op[TRAIL_LEN] = { 125u, 80u, 42u };
 
+    int active_balls = 0;
+    for (int i = 0; i < MAX_BALLS; i++) {
+        if (G.balls[i].active) active_balls++;
+    }
+    int show_trails = (G.fx_on && active_balls <= 1 && G.phase == PHASE_PLAY);
+
     for (int i = 0; i < MAX_BALLS; i++) {
         ball_t *b = &G.balls[i];
         lv_obj_t *bo = ui_balls[i];
@@ -1596,7 +1603,7 @@ static void render_frame(void) {
                 for (int t = 0; t < TRAIL_LEN; t++) {
                     lv_obj_t *to = ui_trails[i][t];
                     if (!to) continue;
-                    if (G.phase == PHASE_PLAY && t < b->trail_cnt) {
+                    if (show_trails && t < b->trail_cnt) {
                         int32_t sz = trail_sz[t];
                         if (!G.c_trail_vis[i][t]) {
                             G.c_trail_vis[i][t] = 1u;
