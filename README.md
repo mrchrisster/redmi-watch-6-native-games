@@ -89,5 +89,9 @@ Some Xiaomi watches (such as **Redmi Watch 3**, `lchz.watch.m65sa`) use **Blueto
 ## Included Games
 - **Crown Breaker (v4)**: 60 FPS sideways neon brick breaker with direct optical crown control (`0.50` default sensitivity, 8-step stepper `0.15–1.50` + live paddle preview), synthesized 16 kHz retro arcade `.wav` speaker sound (`SFX: ON/OFF`), dirty-tracked VG-Lite rendering with `FX: ON/OFF` toggle, 3D gradient bricks, shatter/shockwave particle VFX, comet ball trails, micro screen shake, mid-game pause/settings (`||`), and persisted high score & settings (`/data/native/cb.cfg`).
 
+- **Sunset Reef (v4)**: 16-bit Sega CD / *Dave the Diver*-style fishing adventure in one 216x257 RGB565 framebuffer scaled 2x. Sail a side-view cross-section of a procedurally generated ocean (sand flats, coral reef, kelp forest, shipwreck, drop-off) hunting glowing **`?` mystery trenches**, then drop into a **first-person over-the-bow view**: spin the crown to whip-cast, set lure depth on the sonar, hook on the bite, reel CW / give line CCW through surges and leaps, and haul your trophy aboard. On-watch synthesized FM/pulse/noise chiptune ("Lantern Waltz" calm waltz that switches to the "Reel 'Em In" bluegrass breakdown when a fish is hooked), 9 SFX, multi-level haptics, attract-mode tutorial, golden-hour-to-nightfall voyages, 10 species with a persistent Fishing Log (`/data/native/sr.cfg`). Preview: [video with sound](docs/media/sunset_reef_v4_attract.mp4) · [GIF](docs/media/sunset_reef_v4_attract.gif) · [design doc](docs/sunset_reef_design.md).
+
+  ![Sunset Reef attract mode](docs/media/sunset_reef_v4_attract.gif)
+
 ## Technical Docs
 - See [`docs/native_apps_and_crown_3.200.085.md`](docs/native_apps_and_crown_3.200.085.md) for the verified firmware `3.200.085` memory map, `MIWEAR_MSG_CROWN` disassembly, LVGL 9 / audio / POSIX bindings, and hot-reload host/game ABI.
